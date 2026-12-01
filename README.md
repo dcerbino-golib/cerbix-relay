@@ -2,10 +2,10 @@
 
 Selective application-level SSDP and Wake-on-LAN relay between VLANs.
 
-**Status: early development. The internal Wake-on-LAN payload codec and JSON
-configuration package are implemented and tested; no runnable relay, service
-command, or release is available yet.** The first planned release is v0.1.0,
-using Semantic Versioning.
+**Status: early development. The internal Wake-on-LAN payload codec, JSON
+configuration package, and syntactic SSDP datagram parser are implemented and
+tested; no runnable relay, service command, or release is available yet.**
+The first planned release is v0.1.0, using Semantic Versioning.
 
 ## Why this project exists
 
@@ -37,8 +37,9 @@ for every TV, application version, or network.
   planned `--config` and `--check-config` flags, and no hot reload in v0.1.
 
 This list describes the planned relay, not a feature-complete implementation.
-The internal WoL payload codec and static configuration validation are
-implemented; authorization policy and the scheduler are not implemented. See the
+The internal WoL payload codec, static configuration validation, and syntactic
+SSDP parser are implemented. SSDP semantic validation, correlation, authorization
+policy, and the scheduler are not implemented. See the
 [functional specification](docs/functional-spec.md) for acceptance criteria,
 provisional parameters, and unresolved compatibility evidence.
 
@@ -101,7 +102,22 @@ detector, coverage, separate decoder/validator fuzz targets, and allocation
 benchmarks. The measured statement coverage is 97.6% for config and 100% for wol;
 these figures are not proof of correctness for all inputs.
 
-Linux ARM64 verification is limited to cross-compiling both packages' tests;
+The `internal/ssdp` package implements bounded, header-only syntactic parsing of
+M-SEARCH, NOTIFY, and HTTP/1.1 200 responses. It requires strict CRLF framing,
+rejects critical-header duplicates and Transfer-Encoding, and accepts only zero
+Content-Length when present. Header values retain their original bytes, including
+OWS and opaque obs-text; future semantic validation must interpret or reject them
+before use. Unknown repeated headers remain ordered and are not silently merged.
+Only complete HTTP 200 responses may be concatenated, with atomic rejection of
+invalid datagrams. Concatenation fixtures are synthetic; their equivalence to
+real LG traffic has not been verified. This parser does not validate field
+semantics, authorize traffic, correlate requests, or perform network operations.
+
+SSDP has been tested with Go 1.27.4 on macOS ARM64 using unit tests, the race
+detector, coverage, fuzzing, and allocation benchmarks. Measured SSDP statement
+coverage is 98.4%; coverage and synthetic cases do not establish interoperability.
+
+Linux ARM64 verification is limited to cross-compiling all three packages' tests;
 those tests have not been executed on Linux ARM64. Go 1.26 remains unverified.
 No new network or hardware tests have been performed.
 
