@@ -1,0 +1,47 @@
+# Local development environment
+.envrc
+.env
+.env.local
+.direnv/
+
+# Local environment (root-only additions)
+/.envrc
+/.env
+/.env.local
+/.env.*
+/.direnv/
+!/.env.example
+
+# Local operational reports
+/.reports/
+/bootstrap-report.md
+/bootstrap-mcp-report.md
+/cerbix-relay-*-report*.md
+
+# Private copies; operational configuration belongs outside the checkout
+/.private/
+/configs/private/
+*.private.json
+*.local.json
+
+# Private packet captures
+*.pcap
+*.pcapng
+*.cap
+
+# Build and local diagnostics
+/bin/
+/build/
+/dist/
+/cerbix-relay
+/coverage.out
+/coverage/
+*.test
+*.prof
+
+# Temporary files
+/tmp/
+/.DS_Store
+*.tmp
+*.swp
+*~

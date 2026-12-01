@@ -1,0 +1,267 @@
+# Functional specification
+
+Status: accepted architectural contract with provisional operational parameters.
+No Go relay has been implemented or tested. This document distinguishes binding
+requirements from candidate limits and evidence still needed before acceptance.
+
+## 1. Scope and terminology
+
+The initial system is an application relay for IPv4 across one configured pair
+of interfaces. A client side issues searches and wake requests; a device side
+contains explicitly authorized devices. Flow directions must be explicit.
+Multiple devices are supported by the design. SSDP and WoL can be enabled
+independently; neither enables the other implicitly.
+
+The daemon must not bridge Ethernet, forward arbitrary IP traffic, proxy
+HTTP/TCP sessions, relay arbitrary multicast, or change host interfaces, DHCP,
+DNS, routing, firewall rules, or sysctl settings. Existing unicast routing is a
+prerequisite, not a function of the relay. IPv6 is outside the initial scope.
+
+An endpoint includes an IP address and UDP port. A device is a configured
+identity with explicit network endpoints, WoL MACs, and allowed discovery types.
+An IP address is a policy selector, not proof of device authenticity.
+
+## 2. Configuration boundary
+
+Configuration is external, versioned JSON. Unknown fields, invalid types,
+ambiguous mappings, duplicate logical identities, invalid limits, and unexpected
+interface/address associations must be rejected before transmission.
+Policies default to deny. Interface selection must not silently fall back to
+the default route. A missing interface is an explicit startup/runtime error.
+
+The planned `--check-config` validates configuration without opening network
+sockets or changing host state. `--config` selects the configuration file.
+There is no hot reload in the first version. Operational files stay outside
+the repository. The detailed JSON schema and address-change policy remain work
+for the configuration implementation phase.
+
+## 3. SSDP message formats and ingress
+
+SSDP uses IPv4 multicast group `239.255.255.250`, UDP port `1900`.
+Recognized message kinds have these complete start-lines:
+
+```text
+M-SEARCH * HTTP/1.1
+HTTP/1.1 200 OK
+NOTIFY * HTTP/1.1
+```
+
+The wire representation must use validated line framing and header boundaries;
+the display above is not a captured packet or a complete fixture.
+Header names are case-insensitive. Values must be parsed according to their
+semantics; do not lowercase URL paths, UUIDs, or all URNs indiscriminately.
+Compatibility aliases, including LG ThinQ behavior, must be explicit and tested.
+
+Validate source subnet, ingress interface, destination address, and destination
+port before relay processing. Receive destination address, interface index,
+and truncation information from transport metadata. Wildcard binds do not imply
+permission to accept any destination.
+
+Reject malformed start-lines, ambiguous framing, prohibited control bytes,
+critical duplicate headers, unsupported folding, truncated messages, and
+oversized datagrams. Validation and bounds must precede allocation of pending
+state or transmission. Required headers depend on message kind; do not impose
+response headers on every announcement.
+
+## 4. Search policy and response correlation
+
+Accept M-SEARCH only from allowed client networks and interfaces. Validate HOST,
+MAN, MX, and ST. MAN must identify discovery; HOST must match the configured
+SSDP multicast destination. Search types must be explicitly permitted for the
+relevant route/devices. No implicit `ssdp:all`, root-device, UUID, or other
+wildcard discovery is authorized by the presence of a device.
+
+Accepted requests are transmitted only on the configured device interface,
+using the shared query socket. The validated request is not used to authorize
+new devices. A multicast search can be received by other devices on that VLAN;
+only configured device responses may be forwarded.
+
+Pending state records the client endpoint, route, requested type, lifetime,
+and applicable output budget. Equivalent requests may share a bounded search
+window. Subscribers retain individual expirations. Duplicate requests must not
+extend state indefinitely or bypass limits.
+
+Accept unicast responses only from authorized device endpoints/interfaces, with
+valid message structure, matching ST, consistent USN, permitted LOCATION, an
+unexpired subscriber, and available rate/resource budget. Validate any USN
+identity constraint configured for that device. Never learn trust from a reply.
+Do not send unsolicited replies to clients without pending state.
+
+SSDP carries no relay transaction identifier. A shared socket and time windows
+cannot prove which search caused a delayed response. A reply may be delivered
+to multiple subscribers requesting the same type; a delayed reply can overlap a
+later search window. This residual risk is accepted and must remain documented.
+Do not describe this design as exact transaction correlation.
+
+## 5. Concatenated responses
+
+The owner reported multiple SSDP responses in individual UDP datagrams.
+No representative public fixture has yet been obtained, and the precise
+framing, final delimiters, and combinations of ST values remain unverified.
+
+The parser must produce independently validated messages rather than merge
+headers from different responses. Framing must be unambiguous and bounded.
+Do not split on an arbitrary occurrence of a start-line inside an input value.
+Do not accept a truncated prefix as a complete response.
+
+Candidate compatibility policy, requiring representative fixtures: concatenate
+only complete, header-only response messages with validated terminators and
+absent or zero Content-Length. Reject the entire datagram when any part has
+ambiguous framing. Independently discard well-framed messages denied by policy.
+This candidate is not an assertion about the observed device's exact framing.
+
+Synthetic parser tests may exercise invented edge cases, but must be labeled
+as synthetic. Acceptance of real-device concatenation requires representative,
+privacy-safe evidence or fixtures supplied or validated by the owner.
+
+## 6. LOCATION, announcements, duplication, and loops
+
+LOCATION must remain usable by the client through existing unicast routing.
+The daemon neither fetches the URL nor proxies or rewrites its resource.
+Validate URL structure and the configured device endpoint policy; reject
+embedded credentials, ambiguous authorities, or unapproved hosts/schemes/ports.
+
+Initial proposed policy: literal IP hosts explicitly associated with the
+device, HTTP/HTTPS schemes, and configured ports; no DNS resolution based on
+received input. Support for hostname-based advertisements is not implied and
+needs a reviewed policy before implementation.
+
+NOTIFY requires an authorized device source and separate NT/NTS allowlists.
+Search allowlists do not implicitly authorize announcements. Announcements are
+denied until explicitly configured. Handle `ssdp:alive`, `ssdp:byebye`, and
+`ssdp:update` separately. In particular, byebye must not require LOCATION;
+alive/update URL and lifetime fields must follow the selected compatibility
+profile. Validate type/USN consistency and fields required by that message kind.
+
+Deduplication must be bounded and account for message kind, device identity,
+ST/NT/NTS, relevant content, route, and recipient where applicable. It must not
+suppress all announcements for a device's full advertised cache lifetime.
+
+Prevent loops using explicit one-way flows, ingress/egress interface checks,
+local-source exclusion, bounded forwarded-message history, and disabled
+multicast loopback. Multiple relay instances and external reflectors need
+documented deployment constraints; disabling loopback alone is insufficient.
+
+## 7. WoL formats, policy, and scheduling
+
+The initial ingress is UDP destination port 9 to the explicitly configured
+client-side broadcast, on an allowed interface and source subnet. Port 7,
+unicast wake packets, and limited broadcast are not enabled implicitly.
+
+Accepted payloads are exactly:
+
+- Standard: six `FF` bytes followed by sixteen identical repetitions of the
+  authorized six-byte destination MAC: 102 bytes total.
+- ThinQ: the complete standard packet followed by six zero bytes and the five
+  ASCII bytes `THINQ`: 113 bytes total.
+
+Validate the entire payload, including every MAC repetition and all suffix
+bytes. Reject unknown MACs, extra suffixes, concatenation, malformed lengths,
+and unsupported authentication extensions. A secondary MAC observed during an
+experiment must not be added automatically.
+
+Regenerate a standard packet for the configured device and transmit only on
+its configured device-side broadcast/interface. Never retransmit arbitrary
+input bytes. Conversion from ThinQ does not preserve the ThinQ suffix.
+
+Use a nonblocking scheduler with cancellable timers, bounded queues and retries,
+and cooldown per device. Reserve a device when accepting a sequence so parallel
+requests cannot schedule overlapping sequences for it. Other devices must not
+be blocked by its cooldown. Coalesce or reject duplicates without growing an
+unbounded backlog; do not replay requests discarded during cooldown later.
+
+Initial timing proposal: three sends at 0/200/400 ms and a two-second cooldown
+after the last actual send. This removes the proof of concept's additional
+blocking sleep after its last send; compatibility must be tested. Errors must
+not cause unlimited retries or immediately bypass the cooldown/rate budget.
+
+## 8. Resource limits and error handling
+
+The implementation must bound datagram size, messages per datagram, header count
+and line length, pending subscribers, response packets and bytes, rate buckets,
+deduplication entries, queues, goroutines, timers, retries, and log volume.
+Per-client and per-device controls must be combined with global limits.
+Saturation must reject/coalesce input predictably and preserve process health.
+Do not claim zero amplification merely because requests are allowlisted.
+
+The following are candidate starting parameters, not implemented defaults or
+validated production guarantees:
+
+| Parameter | Initial proposal | Evidence still needed |
+|---|---:|---|
+| Maximum SSDP UDP payload | 8192 bytes | Representative response sizes and truncation tests |
+| Concatenated messages | 8 | Representative framing and load tests |
+| Headers per message | 64 | Compatibility and malformed-input tests |
+| Bytes per header line | 1024 | Compatibility and parser bounds |
+| Search MX | 1–5 seconds | ThinQ and concurrent-client tests |
+| Pending lifetime cap | 10 seconds | Relation to MX, coalescing, late replies |
+| Total pending subscribers | 1024 | Memory and fairness measurements |
+| Pending subscribers per client | 16 | Multiple-controller behavior |
+| Query UDP port | 41900 | Firewall and collision checks |
+| Multicast TTL | 2 | Target deployment isolation |
+| Deduplication window | 1 second | No suppression of required events |
+| WoL send count / spacing | 3 / 200 ms | Wake reliability and scheduler tests |
+| WoL device cooldown | 2 seconds after last send | Flood and compatibility tests |
+
+Packet/byte rates, bursts, output budgets, queue/cache capacities, retry bounds,
+and shutdown timeout must be specified and measured before enabling network
+operation. No missing value may mean unlimited behavior.
+
+Malformed or unauthorized inputs are dropped with bounded counters/logs.
+Socket setup failure closes partially initialized resources; missing capabilities
+or interfaces are actionable errors. Network failures must have bounded recovery
+and no fallback to another route. The initial proposed lifecycle fails the
+service as a whole on essential transport failure, pending integration review.
+
+SIGTERM stops new work, cancels timers and workers, closes sockets, and completes
+shutdown within a configured bound. Logging uses log/slog and omits payloads and
+operational identifiers by default. Private diagnostics are opt-in and local.
+
+## 9. Isolation and deployment acceptance
+
+The daemon must not administer the firewall or disable global forwarding.
+Dedicated protections are installed and reviewed separately, without flushing
+or rewriting unrelated rules. They must survive relay stop/crash and be active
+before dedicated interfaces become exposed. Ordering the relay alone is not a
+proof of fail-closed startup. Rootless service privileges need verification on
+the target kernel.
+
+The host's ordinary routing, DNS, Internet access, SSH, container networking,
+media/web/file services, and Tailscale subnet/exit-node behavior must remain
+available. Existing experimental route tables or interface names are not
+universal product requirements. No production changes are authorized by this
+specification alone.
+
+## 10. Acceptance criteria and remaining gates
+
+| Area | Acceptance criterion and test |
+|---|---|
+| Configuration | Invalid/unknown/ambiguous inputs rejected without network side effects |
+| SSDP input | Valid allowed searches forwarded only on the selected interface; malformed or unauthorized input dropped |
+| Correlation | Only valid unexpired subscribers receive authorized replies; expiry and late-reply risk covered with fake clocks |
+| Concatenation | Every message framed and validated separately; representative device-compatible fixture still required |
+| Announcements | NT/NTS/USN/LOCATION validated by kind; byebye without LOCATION handled correctly |
+| WoL | Exact 102/113-byte packets accepted only for allowed MACs; all mutations and extra bytes rejected |
+| Scheduling | No overlapping sequences per device; independent devices progress; cancellation and errors leave bounded state |
+| Load | Floods cannot grow state, queues, timers or log volume beyond configured limits; output budgets enforced |
+| Transport | Linux integration tests prove source/destination/interface selection, multicast/unicast/broadcast behavior, and no leakage |
+| Lifecycle | Stop/crash/reboot and persistent protection validated, including interface activation failure paths |
+| Regression | Host services and routing pass baseline checks; Tailscale tested from a genuinely remote network |
+| Device compatibility | Cold-cache discovery, control, power-off and wake-up tested end-to-end with LG ThinQ |
+| Portability | Protocol unit tests run on macOS; Linux ARM64 build verified; declared minimum Go compatibility checked |
+
+Planned techniques include unit tests, fake clocks, parser fuzzing, race detector
+where supported, isolated Linux integration, load tests and authorized device
+tests. None of these relay tests has been executed by this documentation bootstrap.
+
+The architectural contract is approved. A complete operational specification
+still depends on the framing fixture, detailed JSON schema, finite quantitative
+budgets, and deployment/privilege evidence. These gaps must remain visible.
+
+## References
+
+- [UPnP Device Architecture 2.0](https://openconnectivity.org/upnp-specs/UPnP-arch-DeviceArchitecture-v2.0-20200417.pdf).
+- Architecture decisions: [ADR-0003](adr/ADR-0003-ssdp-correlation.md),
+  [ADR-0004](adr/ADR-0004-wol-thinq.md),
+  [ADR-0006](adr/ADR-0006-security-firewall.md), and
+  [ADR-0007](adr/ADR-0007-testing.md).
