@@ -2,9 +2,9 @@
 
 Selective application-level SSDP and Wake-on-LAN relay between VLANs.
 
-**Status: documentation and module bootstrap only. No relay implementation,
-working command-line program, or release is available yet.** The first planned
-release is v0.1.0, using Semantic Versioning.
+**Status: early development. The internal Wake-on-LAN payload codec is
+implemented and tested; no runnable relay, service command, or release is
+available yet.** The first planned release is v0.1.0, using Semantic Versioning.
 
 ## Why this project exists
 
@@ -35,9 +35,11 @@ for every TV, application version, or network.
 - Versioned JSON configuration, strict validation, default-deny policies,
   planned `--config` and `--check-config` flags, and no hot reload in v0.1.
 
-These are accepted design requirements, not implemented features. See the
-[functional specification](docs/functional-spec.md) for acceptance criteria,
-provisional parameters, and unresolved compatibility evidence.
+This list describes the planned relay, not a feature-complete implementation.
+Only the internal WoL payload codec is implemented; authorization policy and
+the scheduler are not implemented. See the [functional specification](docs/functional-spec.md)
+for acceptance criteria, provisional parameters, and unresolved compatibility
+evidence.
 
 ## Architecture and security boundaries
 
@@ -75,12 +77,21 @@ required to develop, build, or test the project. The maintainer uses personal-br
 for persistent knowledge; external contributors may work without it. It is not
 a runtime or build dependency.
 
-At this stage there are no Go packages to build or test. Module metadata can be
-inspected with `go list -m`; no runnable relay should be inferred from it.
-Future verification will include unit tests, fake clocks, fuzzing, race checks
-where supported, Linux integration and isolation tests, load tests, service
-regressions, remote Tailscale tests, restart/persistence tests, LG ThinQ
-end-to-end tests, and Linux ARM64 cross-compilation.
+The `internal/wol` package parses standard and ThinQ payloads and regenerates
+standard magic packets. It has been tested with Go 1.27.4 on macOS ARM64 using
+unit tests, the race detector, coverage, fuzzing, and allocation benchmarks.
+Successful parsing identifies a destination; it does not authorize or send a
+packet. Authorization policy and the scheduler are not implemented.
+
+Linux ARM64 verification is limited to cross-compiling the package's tests;
+those tests have not been executed on Linux ARM64. Go 1.26 remains unverified.
+No new network or hardware tests have been performed.
+
+With the verified development toolchain, run `go test ./internal/wol` to test
+the codec. There is still no executable relay. Future verification includes
+fake clocks for stateful components, Linux integration and isolation tests,
+load tests, service regressions, remote Tailscale tests, restart/persistence
+tests, LG ThinQ end-to-end tests, and execution on the production target.
 
 ## Documentation and contribution boundaries
 
