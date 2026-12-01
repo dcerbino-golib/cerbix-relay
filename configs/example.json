@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "interfaces": {
+    "client": {
+      "name": "client0",
+      "address": "192.0.2.2",
+      "prefix": "192.0.2.0/24",
+      "broadcast": "192.0.2.255"
+    },
+    "device": {
+      "name": "device0",
+      "address": "198.51.100.2",
+      "prefix": "198.51.100.0/24",
+      "broadcast": "198.51.100.255"
+    }
+  },
+  "client_sources": ["192.0.2.0/24"],
+  "directions": {
+    "search": "client-to-device",
+    "response": "device-to-client",
+    "notify": "device-to-client",
+    "wake": "client-to-device"
+  },
+  "ssdp": {
+    "enabled": true,
+    "query_port": 41900,
+    "multicast_ttl": 2,
+    "mx_max_seconds": 5,
+    "pending_ttl_ms": 10000,
+    "dedup_window_ms": 1000
+  },
+  "wol": {
+    "enabled": true,
+    "port": 9,
+    "send_count": 3,
+    "send_interval_ms": 200,
+    "cooldown_ms": 2000,
+    "retry_count": 0
+  },
+  "logging": {"level": "info"},
+  "devices": [{
+    "id": "screen-example",
+    "address": "198.51.100.10",
+    "ssdp": {
+      "profile": "lg-thinq",
+      "st": [
+        "urn:lge-com:service:webos-second-screen:1",
+        "urn:schemas-upnp-org:device:MediaRenderer:1"
+      ],
+      "nt": ["urn:lge-com:service:webos-second-screen:1"],
+      "nts": ["ssdp:alive", "ssdp:byebye"],
+      "location": {
+        "hosts": ["198.51.100.10"],
+        "schemes": ["http"],
+        "ports": [8080]
+      }
+    },
+    "wol": {"mac": "02:00:00:00:00:10"}
+  }]
+}

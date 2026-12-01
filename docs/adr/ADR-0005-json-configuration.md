@@ -1,6 +1,6 @@
 # ADR-0005: Versioned JSON configuration
 
-Status: Accepted design; implementation has not started.
+Status: Accepted design; internal configuration package implemented, CLI pending.
 Date: 2026-12-01
 
 ## Context
@@ -17,7 +17,25 @@ exclude hot reload from the first version. Keep operational files outside Git.
 ## Consequences
 
 Configuration errors must fail before network side effects. Changes require a
-controlled lifecycle. The detailed schema, migration rules, and address-change
-behavior still need specification. Public examples must use synthetic data;
-neither owner credentials nor personal-brain are configuration requirements of
-the relay.
+controlled lifecycle. The initial schema is implemented; migration rules and
+runtime address-change behavior still need specification. Public examples must
+use synthetic data; neither owner credentials nor personal-brain are
+configuration requirements of the relay.
+
+## Implementation status
+
+The internal config package implements schema v1 with a bounded JSON reader,
+strict key/type/Unicode checks, finite limits, static IPv4 and device validation,
+and default-deny semantics. Decoder byte/depth ceilings are internal constants,
+not JSON settings. The synthetic configs/example.json is checked automatically.
+Accepted configuration does not grant runtime traffic authorization.
+
+Unit tests, race detection, coverage, decoder/validator fuzzing, and allocation
+benchmarks have been run with Go 1.27.4 on macOS ARM64. Statement coverage is
+97.6% for config; coverage and fuzzing do not prove all-input correctness.
+Go 1.26 compatibility remains unverified. Linux ARM64 tests have only been
+cross-compiled, not executed. No new network or hardware tests have been run.
+
+There is no CLI, executable relay, or runtime host verification yet. Config
+validation performs no DNS resolution, interface inspection, port availability
+check, or network IO. The accepted architectural decision above is unchanged.
