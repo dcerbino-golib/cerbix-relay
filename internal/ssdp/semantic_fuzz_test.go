@@ -1,0 +1,353 @@
+package ssdp
+
+import (
+	"bytes"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+var semanticTargetOracle = regexp.MustCompile(`^(ssdp:all|upnp:rootdevice|uuid:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|urn:[A-Za-z0-9]([A-Za-z0-9-]{0,30}[A-Za-z0-9])?:(device|service):[A-Za-z_][A-Za-z0-9_.-]{0,63}:[1-9][0-9]*)$`)
+
+// oracleHeader deliberately uses no production Field/matrix/lookup helpers.
+func oracleHeader(m Message, name string) (string, bool) {
+	for _, h := range m.Headers {
+		if strings.EqualFold(name, h.Name) {
+			return strings.Trim(h.Value, " \t"), true
+		}
+	}
+	return "", false
+}
+func semanticInvariant(t testing.TB, m Message, s SemanticMessage) {
+	t.Helper()
+	if !reflect.DeepEqual(s.Snapshot(), m) || s.Kind() != m.Kind {
+		t.Fatal("snapshot invariant")
+	}
+	required := []string{}
+	switch m.StartLine {
+	case "M-SEARCH * HTTP/1.1":
+		required = []string{"host", "man", "mx", "st"}
+	case "HTTP/1.1 200 OK":
+		required = []string{"cache-control", "ext", "location", "server", "st", "usn"}
+	case "NOTIFY * HTTP/1.1":
+		required = []string{"host", "nt", "nts", "usn"}
+		nts, _ := oracleHeader(m, "nts")
+		switch nts {
+		case "ssdp:alive":
+			required = append(required, "location", "cache-control", "server")
+		case "ssdp:byebye":
+		case "ssdp:update":
+			required = append(required, "location", "bootid.upnp.org", "configid.upnp.org", "nextbootid.upnp.org")
+		default:
+			t.Fatal("accepted unknown subtype")
+		}
+	default:
+		t.Fatal("accepted start-line")
+	}
+	for _, name := range required {
+		if _, ok := oracleHeader(m, name); !ok {
+			t.Fatal("required invariant")
+		}
+	}
+	target, has := s.Target()
+	if !has || !semanticTargetOracle.MatchString(target.Raw()) || len(target.Raw()) > 256 {
+		t.Fatal("target oracle")
+	}
+	field := "nt"
+	if m.Kind != Notify {
+		field = "st"
+	}
+	raw, _ := oracleHeader(m, field)
+	if raw != target.Raw() {
+		t.Fatal("target rewrite")
+	}
+	if strings.HasPrefix(raw, "urn:") {
+		parts := strings.Split(raw, ":")
+		n, e := strconv.ParseUint(parts[len(parts)-1], 10, 31)
+		if e != nil || n == 0 || uint32(n) != target.Version() {
+			t.Fatal("typed version oracle")
+		}
+	}
+	if m.Kind != Search && raw == "ssdp:all" {
+		t.Fatal("response wildcard")
+	}
+	// Independent structural relation based on lexemes and strconv, not Target or
+	// USN parsing helpers. Exact target policy matching is not inferred here.
+	if m.Kind != Search {
+		usn, _ := oracleHeader(m, "usn")
+		prefix, suffix, hasSuffix := strings.Cut(usn, "::")
+		if !strings.HasPrefix(prefix, "uuid:") || len(prefix) != 41 {
+			t.Fatal("USN prefix")
+		}
+		if strings.HasPrefix(raw, "uuid:") {
+			if hasSuffix || !strings.EqualFold(raw, prefix) {
+				t.Fatal("UUID relation")
+			}
+		} else {
+			if !hasSuffix {
+				t.Fatal("missing USN suffix")
+			}
+			if strings.HasPrefix(raw, "urn:") {
+				a, b := strings.Split(raw, ":"), strings.Split(suffix, ":")
+				if len(a) != 5 || len(b) != 5 || strings.Join(a[:4], ":") != strings.Join(b[:4], ":") {
+					t.Fatal("USN type relation")
+				}
+				requested, e1 := strconv.ParseUint(a[4], 10, 31)
+				advertised, e2 := strconv.ParseUint(b[4], 10, 31)
+				if e1 != nil || e2 != nil || advertised < requested || m.Kind == Notify && advertised != requested {
+					t.Fatal("USN version relation")
+				}
+			} else if suffix != raw {
+				t.Fatal("root relation")
+			}
+		}
+	}
+	if n, ok := s.MXSeconds(); ok && (n < 1 || n > 5) {
+		t.Fatal("MX invariant")
+	}
+	if next, ok := s.NextBootID(); ok {
+		boot, has := s.BootID()
+		if !has || next <= boot || s.Subtype() != Update {
+			t.Fatal("boot invariant")
+		}
+	}
+	if s.Revision() == UPnP20 && m.Kind == Search {
+		if v, ok := oracleHeader(m, "cpfn.upnp.org"); !ok || v == "" {
+			t.Fatal("declared modern request missing CPFN")
+		}
+	}
+	if l, ok := s.Location(); ok {
+		locationInvariant(t, l)
+	}
+	if l, ok := s.SecureLocation(); ok {
+		locationInvariant(t, l)
+		if l.Scheme() != "https" {
+			t.Fatal("secure URL")
+		}
+	}
+	// These properties run with nonempty, multi-field positive seeds. Mutation of
+	// both original and returned slices must leave the owned result unchanged.
+	before := s.Snapshot()
+	original := append([]Header(nil), m.Headers...)
+	if len(m.Headers) > 0 {
+		m.Headers[0].Value = "modified source"
+	}
+	snapshot := s.Snapshot()
+	if len(snapshot.Headers) > 0 {
+		snapshot.Headers[0].Value = "modified snapshot"
+	}
+	opaque := s.OpaqueMetadata()
+	if len(opaque) > 0 {
+		opaque[0].Header.Value = "modified opaque"
+	}
+	if !reflect.DeepEqual(s.Snapshot(), before) {
+		t.Fatal("owned snapshot alias")
+	}
+	// Restore this test's local input; no concurrent input mutation is exercised.
+	copy(m.Headers, original)
+}
+func locationInvariant(t testing.TB, l Location) {
+	t.Helper()
+	u, err := url.Parse(l.Original())
+	if err != nil || !u.IsAbs() || u.Opaque != "" || u.User != nil || u.Fragment != "" || strings.ContainsAny(l.Original(), "#\\") {
+		t.Fatal("URL oracle")
+	}
+	host, err := netip.ParseAddr(u.Hostname())
+	if err != nil || !host.Is4() || host != l.Host() || host.String() != u.Hostname() {
+		t.Fatal("URL host invariant")
+	}
+	port := uint64(80)
+	if strings.EqualFold(u.Scheme, "https") {
+		port = 443
+	}
+	if u.Port() != "" {
+		port, err = strconv.ParseUint(u.Port(), 10, 16)
+	}
+	if err != nil || port == 0 || uint16(port) != l.Port() {
+		t.Fatal("effective port invariant")
+	}
+	if u.EscapedPath() != l.Path() {
+		t.Fatal("path rewrite")
+	}
+	q, has := l.Query()
+	if q != u.RawQuery || has != (u.ForceQuery || u.RawQuery != "") {
+		t.Fatal("query rewrite")
+	}
+}
+func checkSemanticFuzz(t *testing.T, m Message, expectedValid bool) {
+	t.Helper()
+	before := cloneMessages([]Message{m})
+	a, err := ValidateMessage(m, Strict, DefaultLimits())
+	b, e2 := ValidateMessage(m, LGThinQ, DefaultLimits())
+	if err != e2 || !reflect.DeepEqual(a, b) || !reflect.DeepEqual([]Message{m}, before) {
+		t.Fatal("profile/determinism/input mutation")
+	}
+	if err != nil {
+		e, ok := err.(SemanticError)
+		if !ok || e.Code < CodeProfile || e.Code > CodeDenied || !reflect.DeepEqual(a, SemanticMessage{}) {
+			t.Fatal("error invariant")
+		}
+		if expectedValid {
+			t.Fatal("positive generator rejected", err)
+		}
+		return
+	}
+	semanticInvariant(t, m, a)
+}
+func FuzzSemanticMessage(f *testing.F) {
+	for _, rev := range []Revision{UPnP10, UPnP11, UPnP20} {
+		for _, pair := range []struct {
+			k MessageKind
+			s NotificationSubtype
+		}{{Search, 0}, {Response, 0}, {Notify, Alive}, {Notify, Byebye}, {Notify, Update}} {
+			if pair.s == Update && rev == UPnP10 {
+				continue
+			}
+			m := semanticFixture(pair.k, pair.s, rev)
+			lines := make([]string, len(m.Headers))
+			for i, h := range m.Headers {
+				lines[i] = h.Name + ":" + h.Value
+			}
+			f.Add(synthetic(m.StartLine, lines...))
+		}
+	}
+	f.Add([]byte("M-SEARCH * HTTP/1.1\r\nHOST:invalid\r\n\r\n"))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		before := bytes.Clone(data)
+		messages, err := ParseDatagram(data, DefaultLimits())
+		if err != nil {
+			return
+		}
+		for _, m := range messages {
+			checkSemanticFuzz(t, m, false)
+		}
+		if !bytes.Equal(data, before) {
+			t.Fatal("wire input changed")
+		}
+	})
+}
+func generatedSemantic(selector byte, text string) Message {
+	cases := []struct {
+		k MessageKind
+		s NotificationSubtype
+	}{{Search, 0}, {Response, 0}, {Notify, Alive}, {Notify, Byebye}, {Notify, Update}}
+	pair := cases[int(selector)%len(cases)]
+	m := semanticFixture(pair.k, pair.s, UPnP11)
+	// Independent positive generator: no runtime target/USN parser used to form
+	// namespace, name, or versions. Bounds and lexemes follow the approved grammar.
+	n := len(text)%9 + 1
+	target := fmt.Sprintf("urn:synthetic:service:Example:%d", n)
+	field := "ST"
+	if pair.k == Notify {
+		field = "NT"
+	}
+	m = setSemantic(m, field, target)
+	if pair.k != Search {
+		advertised := n
+		if pair.k == Response {
+			advertised++
+		}
+		m = setSemantic(m, "USN", fmt.Sprintf("uuid:%s::urn:synthetic:service:Example:%d", semanticUUID, advertised))
+	}
+	return m
+}
+func FuzzDirectMessages(f *testing.F) {
+	for i := byte(0); i < 16; i++ {
+		f.Add(i, "synthetic")
+	}
+	f.Add(byte(1), "\x00")
+	f.Add(byte(2), strings.Repeat("a", 1025))
+	f.Add(byte(5), "opaque\xff")
+	f.Fuzz(func(t *testing.T, selector byte, text string) {
+		m := generatedSemantic(selector, text)
+		expected := false
+		switch selector % 8 {
+		case 0:
+			expected = true
+		case 1:
+			m.Headers = append(m.Headers, Header{text, "value"})
+		case 2:
+			m.Headers[int(selector)%len(m.Headers)].Value = text
+		case 3:
+			m.StartLine = text
+		case 4:
+			m.Kind = MessageKind(selector)
+		case 5:
+			m = setSemantic(m, "DATE", text) // opaque grammar, never type inference
+		case 6:
+			m = setSemantic(m, "LOCATION", text)
+		case 7:
+			m = semanticFixture(Search, 0, Unspecified)
+			m = setSemantic(m, "CPFN.UPNP.ORG", strings.Repeat("é", len(text)%128+1))
+			expected = true
+		}
+		checkSemanticFuzz(t, m, expected)
+	})
+}
+func FuzzLocationPolicy(f *testing.F) {
+	for _, raw := range []string{semanticURL, "https://192.0.2.10?", "http://example.invalid", "http://192.0.2.10/%2e", "", "http://192.0.2.10/#"} {
+		for i := byte(0); i < 10; i++ {
+			f.Add(raw, i)
+		}
+	}
+	f.Fuzz(func(t *testing.T, raw string, selector byte) {
+		expected := selector%2 == 0
+		if expected {
+			scheme := "http"
+			if selector&2 != 0 {
+				scheme = "https"
+			}
+			port := uint16(len(raw)%65535 + 1)
+			raw = fmt.Sprintf("%s://192.0.2.10:%d/a?x=%%41", scheme, port)
+		}
+		l, err := ParseLocation(raw)
+		again, e2 := ParseLocation(raw)
+		if err != e2 || l != again {
+			t.Fatal("URL determinism")
+		}
+		if err != nil {
+			if expected || l != (Location{}) {
+				t.Fatal("generated URL rejected or partial")
+			}
+			// Rule validation precedes even an invalid/zero Location.
+			if MatchLocation(l, LocationRule{}) != (SemanticError{CodeRule, FieldLocation}) {
+				t.Fatal("rule precedence")
+			}
+			return
+		}
+		locationInvariant(t, l)
+		rule := LocationRule{l.Host(), []string{l.Scheme()}, []uint16{l.Port()}}
+		want := error(nil)
+		switch (selector / 2) % 5 {
+		case 1:
+			rule.Schemes = []string{"http"}
+			if l.Scheme() == "http" {
+				rule.Schemes[0] = "https"
+			}
+			want = SemanticError{CodeDenied, FieldScheme}
+		case 2:
+			rule.Host = netip.MustParseAddr("198.51.100.10")
+			if rule.Host == l.Host() {
+				rule.Host = netip.MustParseAddr("203.0.113.10")
+			}
+			want = SemanticError{CodeDenied, FieldAddress}
+		case 3:
+			rule.Ports = []uint16{l.Port()%65535 + 1}
+			want = SemanticError{CodeDenied, FieldPort}
+		case 4:
+			rule.Ports = []uint16{80, 80}
+			want = SemanticError{CodeRule, FieldLocation}
+		}
+		before := ruleCopy(rule)
+		got := MatchLocation(l, rule)
+		if got != want || !reflect.DeepEqual(before, rule) {
+			t.Fatal("independent policy oracle or rule ownership")
+		}
+	})
+}

@@ -1,6 +1,6 @@
 # ADR-0003: SSDP contract and correlation
 
-Status: Accepted design; syntactic parser implemented; semantic validation and correlation pending.
+Status: Accepted design; syntactic parser and semantic validation implemented; correlation pending.
 Date: 2026-12-01
 
 ## Context
@@ -42,9 +42,38 @@ HTTP/1.1 200 responses may be concatenated, and any error rejects the entire
 datagram. Returned data is independent of the input buffer. Concatenation
 fixtures are synthetic; representative real LG framing remains unverified.
 
+M1.4 adds `ValidateMessage(Message, Profile, Limits) (SemanticMessage, error)`.
+It rechecks syntax and budgets for directly constructed messages and enforces
+the approved contextual requirements for searches, responses, alive, byebye,
+and update. Consumed fields have strict semantic grammars; known but unused
+fields and unknown extensions stay opaque under the syntax and size limits.
+All 21 critical singleton headers still reject duplicates. NEXTBOOTID is checked
+against the interpreted notification subtype; global TE/TCPPORT prohibitions
+are checked independently of that subtype. Error precedence is deterministic.
+
+Typed results preserve targets and USNs without implicit allowlist equivalents.
+For response type targets, the USN suffix version can equal or exceed ST; NOTIFY
+requires equality with NT. UPnP declarations and UUIDs do not authenticate devices.
+Both explicit profiles, `strict` and `lg-thinq`, initially enforce identical
+rules. No undocumented compatibility fallback is provided.
+
+`ParseLocation` checks the approved bounded HTTP/HTTPS URL subset with canonical
+literal IPv4 hosts. `MatchLocation` separately checks an explicit host, scheme,
+and effective-port rule without DNS, HTTP, or other host-dependent checks.
+Optional recognized LOCATION/SECURELOCATION fields are structurally validated
+even outside their usual contexts; secure locations require HTTPS.
+
+SemanticMessage owns a snapshot and exposes typed values and independent
+collection copies. DATE, CPUUID, and other non-consumed metadata are explicitly
+opaque, not approved for policy, raw logging, or forwarding. Future egress
+handling of extensions and alternative URLs remains a separate decision.
+Consumers must keep the representation they use consistent with the validated
+snapshot; validating one Message and forwarding a modified original is unsafe.
+Validation and endpoint matching do not grant traffic authorization.
+
 Unit tests, race detection, coverage, fuzzing, and allocation benchmarks have run
-with Go 1.27.4 on macOS ARM64. Statement coverage is 98.4%. Linux ARM64 tests have
+with Go 1.27.4 on macOS ARM64. Statement coverage is 98.7%. Linux ARM64 tests have
 only been cross-compiled, not executed; Go 1.26 compatibility is unverified.
-Semantic validation, required-field/profile rules, authorization, correlation,
-transport, and forwarding remain unimplemented. No new network or hardware tests
-have been performed. These results do not close the interoperability gate.
+Authorization, correlation, transport, and egress remain unimplemented. No new
+network or hardware tests have been performed. Synthetic fixtures do not verify
+LG ThinQ/DIAL compatibility or close the real-device framing gate.

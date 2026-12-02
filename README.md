@@ -3,8 +3,9 @@
 Selective application-level SSDP and Wake-on-LAN relay between VLANs.
 
 **Status: early development. The internal Wake-on-LAN payload codec, JSON
-configuration package, and syntactic SSDP datagram parser are implemented and
-tested; no runnable relay, service command, or release is available yet.**
+configuration package, SSDP datagram parser, and SSDP semantic validator are
+implemented and tested; no runnable relay, service command, or release is
+available yet.**
 The first planned release is v0.1.0, using Semantic Versioning.
 
 ## Why this project exists
@@ -37,9 +38,9 @@ for every TV, application version, or network.
   planned `--config` and `--check-config` flags, and no hot reload in v0.1.
 
 This list describes the planned relay, not a feature-complete implementation.
-The internal WoL payload codec, static configuration validation, and syntactic
-SSDP parser are implemented. SSDP semantic validation, correlation, authorization
-policy, and the scheduler are not implemented. See the
+The internal WoL payload codec, static configuration validation, SSDP parser, and
+semantic validator are implemented. Correlation, traffic authorization policy,
+transport, forwarding, and the scheduler are not implemented. See the
 [functional specification](docs/functional-spec.md) for acceptance criteria,
 provisional parameters, and unresolved compatibility evidence.
 
@@ -106,16 +107,33 @@ The `internal/ssdp` package implements bounded, header-only syntactic parsing of
 M-SEARCH, NOTIFY, and HTTP/1.1 200 responses. It requires strict CRLF framing,
 rejects critical-header duplicates and Transfer-Encoding, and accepts only zero
 Content-Length when present. Header values retain their original bytes, including
-OWS and opaque obs-text; future semantic validation must interpret or reject them
-before use. Unknown repeated headers remain ordered and are not silently merged.
+OWS and opaque obs-text. Unknown repeated headers remain ordered and are not
+silently merged.
 Only complete HTTP 200 responses may be concatenated, with atomic rejection of
 invalid datagrams. Concatenation fixtures are synthetic; their equivalence to
 real LG traffic has not been verified. This parser does not validate field
 semantics, authorize traffic, correlate requests, or perform network operations.
 
+`ValidateMessage` separately validates message-kind and subtype requirements,
+supported UPnP declarations, target/USN relationships, numeric fields, and
+recognized LOCATION URLs. It also checks directly constructed messages against
+the syntax and resource limits. The explicit `strict` and `lg-thinq` profiles
+currently enforce the same contract, with no undocumented LG exceptions.
+`ParseLocation` checks URL structure; `MatchLocation` separately checks an explicit
+IPv4 endpoint rule. Neither operation performs DNS resolution or HTTP requests.
+
+The semantic result owns an immutable snapshot, with typed accessors for consumed
+fields and independent copies of collections. Informational fields such as DATE
+and CPUUID, and unknown extensions, remain explicitly opaque. Their preservation
+does not authorize forwarding or raw logging. Future egress policy must decide
+how to handle extensions, including alternative URLs. A consumer must use the
+representation that was validated rather than forward a subsequently modified
+input. Semantic validity and endpoint matching do not authorize relay traffic.
+
 SSDP has been tested with Go 1.27.4 on macOS ARM64 using unit tests, the race
 detector, coverage, fuzzing, and allocation benchmarks. Measured SSDP statement
-coverage is 98.4%; coverage and synthetic cases do not establish interoperability.
+coverage is 98.7%; coverage and synthetic cases do not establish interoperability
+with LG ThinQ or DIAL. Correlation, transport, and egress remain unimplemented.
 
 Linux ARM64 verification is limited to cross-compiling all three packages' tests;
 those tests have not been executed on Linux ARM64. Go 1.26 remains unverified.
