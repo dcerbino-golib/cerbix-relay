@@ -49,6 +49,61 @@ func semanticInvariant(t testing.TB, m Message, s SemanticMessage) {
 	default:
 		t.Fatal("accepted start-line")
 	}
+	declaration, present := oracleHeader(m, "server")
+	if m.Kind == Search {
+		declaration, present = oracleHeader(m, "user-agent")
+	}
+	wantRevision := Unspecified
+	if present {
+		parts := strings.Fields(declaration)
+		if len(parts) >= 3 {
+			switch parts[1] {
+			case "UPnP/1.0":
+				wantRevision = UPnP10
+			case "UPnP/1.1":
+				wantRevision = UPnP11
+			case "UPnP/2.0":
+				wantRevision = UPnP20
+			}
+		}
+		if m.Kind != Search && wantRevision == Unspecified {
+			t.Fatal("accepted SERVER without supported declaration")
+		}
+	}
+	if s.Revision() != wantRevision {
+		t.Fatal("typed revision oracle")
+	}
+	modern := wantRevision == UPnP11 || wantRevision == UPnP20
+	if m.Kind == Search && wantRevision == UPnP20 {
+		required = append(required, "cpfn.upnp.org")
+	}
+	if m.Kind == Response && modern {
+		required = append(required, "bootid.upnp.org")
+	}
+	if m.Kind == Notify {
+		nts, _ := oracleHeader(m, "nts")
+		var subtype NotificationSubtype
+		switch nts {
+		case "ssdp:alive":
+			subtype = Alive
+		case "ssdp:byebye":
+			subtype = Byebye
+		case "ssdp:update":
+			subtype = Update
+			modern = true
+		}
+		if s.Subtype() != subtype {
+			t.Fatal("typed subtype oracle")
+		}
+		_, boot := oracleHeader(m, "bootid.upnp.org")
+		_, config := oracleHeader(m, "configid.upnp.org")
+		if nts == "ssdp:byebye" && !present && (boot || config) {
+			modern = true
+		}
+		if modern {
+			required = append(required, "bootid.upnp.org", "configid.upnp.org")
+		}
+	}
 	for _, name := range required {
 		if _, ok := oracleHeader(m, name); !ok {
 			t.Fatal("required invariant")
@@ -132,7 +187,11 @@ func semanticInvariant(t testing.TB, m Message, s SemanticMessage) {
 	}
 	// These properties run with nonempty, multi-field positive seeds. Mutation of
 	// both original and returned slices must leave the owned result unchanged.
-	before := s.Snapshot()
+	before := cloneMessages([]Message{m})[0]
+	opaqueBefore := append([]OpaqueField(nil), s.OpaqueMetadata()...)
+	typedTarget, _ := s.Target()
+	typedUSN, _ := s.USN()
+	typedLocation, _ := s.Location()
 	original := append([]Header(nil), m.Headers...)
 	if len(m.Headers) > 0 {
 		m.Headers[0].Value = "modified source"
@@ -145,8 +204,14 @@ func semanticInvariant(t testing.TB, m Message, s SemanticMessage) {
 	if len(opaque) > 0 {
 		opaque[0].Header.Value = "modified opaque"
 	}
-	if !reflect.DeepEqual(s.Snapshot(), before) {
+	if !reflect.DeepEqual(s.Snapshot(), before) || !reflect.DeepEqual(s.OpaqueMetadata(), opaqueBefore) {
 		t.Fatal("owned snapshot alias")
+	}
+	targetAgain, _ := s.Target()
+	usnAgain, _ := s.USN()
+	locationAgain, _ := s.Location()
+	if targetAgain != typedTarget || usnAgain != typedUSN || locationAgain != typedLocation {
+		t.Fatal("typed ownership")
 	}
 	// Restore this test's local input; no concurrent input mutation is exercised.
 	copy(m.Headers, original)
@@ -221,7 +286,13 @@ func FuzzSemanticMessage(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		before := bytes.Clone(data)
 		messages, err := ParseDatagram(data, DefaultLimits())
+		if !bytes.Equal(data, before) {
+			t.Fatal("wire input changed on error or success")
+		}
 		if err != nil {
+			if messages != nil {
+				t.Fatal("partial wire result")
+			}
 			return
 		}
 		for _, m := range messages {
@@ -232,34 +303,120 @@ func FuzzSemanticMessage(f *testing.F) {
 		}
 	})
 }
+
+// Twenty variants include all declared revisions and pertinent unspecified forms.
+// This builds literal fields without messageMatrix, startLine, or semantic parsers.
 func generatedSemantic(selector byte, text string) Message {
+	variant := int(selector) / 8 % 20
 	cases := []struct {
-		k MessageKind
-		s NotificationSubtype
-	}{{Search, 0}, {Response, 0}, {Notify, Alive}, {Notify, Byebye}, {Notify, Update}}
-	pair := cases[int(selector)%len(cases)]
-	m := semanticFixture(pair.k, pair.s, UPnP11)
-	// Independent positive generator: no runtime target/USN parser used to form
-	// namespace, name, or versions. Bounds and lexemes follow the approved grammar.
+		k    MessageKind
+		s    NotificationSubtype
+		r    Revision
+		omit bool
+	}{
+		{Search, 0, UPnP10, false}, {Response, 0, UPnP10, false}, {Notify, Alive, UPnP10, false}, {Notify, Byebye, UPnP10, false},
+		{Search, 0, UPnP11, false}, {Response, 0, UPnP11, false}, {Notify, Alive, UPnP11, false}, {Notify, Byebye, UPnP11, false}, {Notify, Update, UPnP11, false},
+		{Search, 0, UPnP20, false}, {Response, 0, UPnP20, false}, {Notify, Alive, UPnP20, false}, {Notify, Byebye, UPnP20, false}, {Notify, Update, UPnP20, false},
+		{Search, 0, Unspecified, false}, {Search, 0, Unspecified, false}, {Notify, Byebye, Unspecified, true}, {Notify, Byebye, Unspecified, true}, {Notify, Update, Unspecified, true}, {Search, 0, Unspecified, false},
+	}
+	c := cases[variant]
+	kind, sub, rev, omitServer := c.k, c.s, c.r, c.omit
+	m := Message{Kind: kind}
+	switch kind {
+	case Search:
+		m.StartLine = "M-SEARCH * HTTP/1.1"
+	case Response:
+		m.StartLine = "HTTP/1.1 200 OK"
+	case Notify:
+		m.StartLine = "NOTIFY * HTTP/1.1"
+	}
+	add := func(n, v string) { m.Headers = append(m.Headers, Header{n, v}) }
 	n := len(text)%9 + 1
 	target := fmt.Sprintf("urn:synthetic:service:Example:%d", n)
-	field := "ST"
-	if pair.k == Notify {
-		field = "NT"
+	switch len(text) % 4 {
+	case 0:
+		target = "upnp:rootdevice"
+	case 1:
+		target = "uuid:" + semanticUUID
+	case 2:
+		target = fmt.Sprintf("urn:synthetic:device:Example:%d", n)
 	}
-	m = setSemantic(m, field, target)
-	if pair.k != Search {
-		advertised := n
-		if pair.k == Response {
-			advertised++
+	version := "1.0"
+	if rev == UPnP11 {
+		version = "1.1"
+	}
+	if rev == UPnP20 {
+		version = "2.0"
+	}
+	agent := "synthetic/1 UPnP/" + version + " test/1"
+	if kind == Search {
+		add("HOST", "239.255.255.250:1900")
+		add("MAN", "\"ssdp:discover\"")
+		add("MX", "5")
+		add("ST", target)
+		if rev != Unspecified {
+			add("USER-AGENT", agent)
+		} else if variant == 15 {
+			add("USER-AGENT", "Synthetic/1 (opaque)")
+			add("CPUUID.UPNP.ORG", "opaque")
 		}
-		m = setSemantic(m, "USN", fmt.Sprintf("uuid:%s::urn:synthetic:service:Example:%d", semanticUUID, advertised))
+		if rev == UPnP20 || variant == 19 {
+			add("CPFN.UPNP.ORG", "Synthetic controller")
+		}
+	} else {
+		if kind == Notify {
+			add("HOST", "239.255.255.250:1900")
+			add("NT", target)
+			nts := "ssdp:alive"
+			if sub == Byebye {
+				nts = "ssdp:byebye"
+			}
+			if sub == Update {
+				nts = "ssdp:update"
+			}
+			add("NTS", nts)
+		} else {
+			add("ST", target)
+			add("EXT", "")
+		}
+		usn := "uuid:" + semanticUUID + "::" + target
+		if strings.HasPrefix(target, "uuid:") {
+			usn = target
+		} else if kind == Response && strings.HasPrefix(target, "urn:") {
+			usn = "uuid:" + semanticUUID + "::" + target[:strings.LastIndex(target, ":")+1] + strconv.Itoa(n+1)
+		}
+		add("USN", usn)
+		if kind == Response || sub == Alive || sub == Update {
+			add("LOCATION", semanticURL)
+		}
+		if kind == Response || sub == Alive {
+			add("CACHE-CONTROL", "max-age=0")
+		}
+		if !omitServer {
+			add("SERVER", agent)
+		}
+		modern := rev == UPnP11 || rev == UPnP20 || sub == Update || variant == 17
+		if modern {
+			add("BOOTID.UPNP.ORG", "0")
+			if kind == Notify {
+				add("CONFIGID.UPNP.ORG", "16777216")
+			}
+		}
+		if sub == Update {
+			add("NEXTBOOTID.UPNP.ORG", "1")
+		}
 	}
+	add("DATE", "opaque") // Ownership is exercised on every positive generated case.
 	return m
 }
 func FuzzDirectMessages(f *testing.F) {
 	for i := byte(0); i < 16; i++ {
 		f.Add(i, "synthetic")
+	}
+	for i := 0; i < 20; i++ {
+		for _, text := range []string{"", "a", "ab", "abc"} {
+			f.Add(byte(i*8), text)
+		}
 	}
 	f.Add(byte(1), "\x00")
 	f.Add(byte(2), strings.Repeat("a", 1025))

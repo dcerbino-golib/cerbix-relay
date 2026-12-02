@@ -29,6 +29,15 @@ func FuzzParse(f *testing.F) {
 		if !bytes.Equal(data, before) {
 			t.Fatal("Parse modified input")
 		}
+		wantValid := false
+		if len(data) == 102 || len(data) == 113 {
+			var expectedMAC wol.MAC
+			copy(expectedMAC[:], data[6:12])
+			wantValid = expectedMAC != (wol.MAC{}) && expectedMAC[0]&1 == 0 && bytes.Equal(data, fixture(expectedMAC, len(data) == 113))
+		}
+		if (err == nil) != wantValid {
+			t.Fatal("Parse disagrees with independent full-format oracle")
+		}
 		if err != nil {
 			if packet != (wol.Packet{}) {
 				t.Fatal("nonzero packet on error")
@@ -38,6 +47,12 @@ func FuzzParse(f *testing.F) {
 		if (packet.Format != wol.Standard || len(data) != 102) &&
 			(packet.Format != wol.ThinQ || len(data) != 113) {
 			t.Fatal("inconsistent accepted format or length")
+		}
+		if !bytes.Equal(data, fixture(packet.MAC, packet.Format == wol.ThinQ)) {
+			t.Fatal("accepted payload differs from independent complete format")
+		}
+		if packet.MAC == (wol.MAC{}) || packet.MAC[0]&1 != 0 {
+			t.Fatal("accepted non-unicast or zero destination")
 		}
 		standard, buildErr := wol.BuildStandard(packet.MAC)
 		if buildErr != nil || len(standard) != 102 {
@@ -58,22 +73,17 @@ func FuzzBuildStandard(f *testing.F) {
 		{0x03, 0, 0, 0, 0, 0x10},
 		{0, 0, 0, 0, 0, 1},
 	} {
-		f.Add(mac[:])
+		f.Add(mac[0], mac[1], mac[2], mac[3], mac[4], mac[5])
 	}
-	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) != 6 {
-			return
-		}
-		before := bytes.Clone(data)
-		var mac wol.MAC
-		copy(mac[:], data)
+	f.Fuzz(func(t *testing.T, a, b, c, d, e, f byte) {
+		mac := wol.MAC{a, b, c, d, e, f}
 		original := mac
 		standard, err := wol.BuildStandard(mac)
 		again, againErr := wol.BuildStandard(mac)
 		if standard != again || err != againErr {
 			t.Fatal("nondeterministic BuildStandard")
 		}
-		if mac != original || !bytes.Equal(data, before) {
+		if mac != original {
 			t.Fatal("BuildStandard modified input")
 		}
 		invalid := mac == (wol.MAC{}) || mac[0]&1 != 0
@@ -85,6 +95,9 @@ func FuzzBuildStandard(f *testing.F) {
 		}
 		if err != nil {
 			t.Fatal("unicast nonzero destination was rejected")
+		}
+		if !bytes.Equal(standard[:], fixture(mac, false)) {
+			t.Fatal("builder differs from independent complete wire format")
 		}
 		packet, parseErr := wol.Parse(standard[:])
 		if parseErr != nil || packet.MAC != mac || packet.Format != wol.Standard {

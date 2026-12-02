@@ -24,7 +24,7 @@ func assertWire(t testing.TB, data []byte, l Limits, messages []Message) {
 		t.Fatal("inconsistent framing/count")
 	}
 	critical := make(map[string]bool)
-	for _, n := range criticalNames {
+	for _, n := range strings.Fields("host man mx st nt nts usn location cache-control server ext date content-length user-agent bootid.upnp.org configid.upnp.org nextbootid.upnp.org searchport.upnp.org securelocation.upnp.org cpfn.upnp.org cpuuid.upnp.org") {
 		critical[n] = true
 	}
 	for i, block := range blocks[:len(blocks)-1] {

@@ -5,42 +5,15 @@ import (
 	"encoding/binary"
 	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
-
-	"github.com/dcerbino-golib/cerbix-relay/internal/wol"
 )
 
+// Accepted results are checked against contract literals, not Validate itself.
 func acceptedInvariant(t testing.TB, c Config) {
 	t.Helper()
-	if c.SchemaVersion != 1 || len(c.Devices) > 64 || len(c.ClientSources) > 64 {
-		t.Fatal("accepted cardinality/version")
-	}
-	if err := Validate(c); err != nil {
-		t.Fatal("accepted config does not validate")
-	}
-	if c.Interfaces != nil && (!c.Interfaces.Client.Address.Is4() || !c.Interfaces.Device.Address.Is4() || c.Interfaces.Client.Prefix.Overlaps(c.Interfaces.Device.Prefix)) {
-		t.Fatal("accepted network invariant")
-	}
-	if c.SSDP.PendingTTL < time.Duration(c.SSDP.MXMaxSeconds*1000+1000)*time.Millisecond {
-		t.Fatal("pending invariant")
-	}
-	for _, d := range c.Devices {
-		if !d.Address.Is4() {
-			t.Fatal("accepted IPv6")
-		}
-		if d.WoL != nil {
-			if _, err := wol.BuildStandard(d.WoL.MAC); err != nil {
-				t.Fatal("accepted invalid MAC")
-			}
-		}
-		if d.SSDP != nil && d.SSDP.Location != nil {
-			l := d.SSDP.Location
-			if len(l.Hosts) != 1 || l.Hosts[0] != d.Address {
-				t.Fatal("accepted location")
-			}
-		}
-	}
+	independentConfigInvariant(t, c)
 }
 func FuzzDecode(f *testing.F) {
 	for _, seed := range [][]byte{example(f), []byte(`{"schema_version":1}`), nil, []byte(`{"schema_version":1,"schema_\u0076ersion":1}`), []byte(`{"schema_version":1,"wol":{"enabled":null}}`), {0xff}, []byte(`{"schema_version":1,"logging":{"level":"\ud800"}}`)} {
@@ -63,6 +36,10 @@ func FuzzDecode(f *testing.F) {
 			t.Fatal("accepted oversize")
 		}
 		acceptedInvariant(t, a)
+		// Secondary API-consistency property; it is not the acceptance oracle.
+		if err := Validate(a); err != nil {
+			t.Fatal("Decode/Validate inconsistency")
+		}
 	})
 }
 
@@ -171,8 +148,8 @@ func snapshot(c Config) Config {
 		p := *c.Interfaces
 		c.Interfaces = &p
 	}
-	c.ClientSources = append([]netip.Prefix(nil), c.ClientSources...)
-	c.Devices = append([]Device(nil), c.Devices...)
+	c.ClientSources = slices.Clone(c.ClientSources)
+	c.Devices = slices.Clone(c.Devices)
 	for i := range c.Devices {
 		d := &c.Devices[i]
 		if d.WoL != nil {
@@ -182,15 +159,15 @@ func snapshot(c Config) Config {
 		if d.SSDP != nil {
 			p := *d.SSDP
 			d.SSDP = &p
-			p.ST = append([]string(nil), p.ST...)
-			p.NT = append([]string(nil), p.NT...)
-			p.NTS = append([]string(nil), p.NTS...)
+			p.ST = slices.Clone(p.ST)
+			p.NT = slices.Clone(p.NT)
+			p.NTS = slices.Clone(p.NTS)
 			if p.Location != nil {
 				l := *p.Location
 				p.Location = &l
-				l.Hosts = append([]netip.Addr(nil), l.Hosts...)
-				l.Schemes = append([]string(nil), l.Schemes...)
-				l.Ports = append([]uint16(nil), l.Ports...)
+				l.Hosts = slices.Clone(l.Hosts)
+				l.Schemes = slices.Clone(l.Schemes)
+				l.Ports = slices.Clone(l.Ports)
 				*p.Location = l
 			}
 			*d.SSDP = p
