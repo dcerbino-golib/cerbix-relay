@@ -11,7 +11,9 @@ La prima release proposta è v0.1.0; non considerarla già pubblicata.
 Go è il linguaggio di produzione; Python resta soltanto il riferimento della PoC.
 Sviluppo su macOS ARM64, produzione iniziale su Linux ARM64/Raspberry Pi.
 Toolchain di sviluppo attualmente utilizzata: Go 1.27.4. Il go.mod dichiara
-il minimo iniziale Go 1.26.0; la compatibilità con tale minimo richiede collaudo.
+il minimo Go 1.26.0, verificato sui componenti puri correnti con test locali
+macOS ARM64; le future implementazioni richiedono nuove verifiche del minimo.
+La cross-compilazione Linux ARM64 non equivale a esecuzione sul target.
 GVM è facoltativo e non è un requisito per i contributori esterni. Verificare
 la toolchain selezionata senza ricaricare inutilmente credenziali o Portachiavi.
 

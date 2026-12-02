@@ -285,7 +285,13 @@ Planned techniques include unit tests, fake clocks, parser fuzzing, race detecto
 where supported, isolated Linux integration, load tests and authorized device
 tests. [Testing documentation](testing.md) distinguishes the pure tests already
 run from future integration and device trials. Linux ARM64 tests have only been
-cross-compiled; Go 1.26 compatibility remains unverified.
+cross-compiled with Go 1.26.0 and Go 1.27.4. The current pure packages pass build,
+vet, unit/race tests and coverage on macOS ARM64 with both versions; combined
+coverage is 98.1% with each. All 13 fuzz targets pass short Go 1.26.0 compatibility
+smoke campaigns; extended fuzzing and benchmarks remain Go 1.27.4 evidence.
+There is no Linux ARM64/Raspberry Pi execution or new hardware/network
+interoperability evidence. Go 1.27.4 remains the development toolchain; future
+implementations must repeat minimum-version checks.
 
 The architectural contract is approved. A complete operational specification
 still depends on representative framing evidence, runtime budget/accounting and

@@ -55,6 +55,9 @@ remain unimplemented. Config stores approved initial timing values only; codec
 acceptance is independent of those settings and of SSDP limits.
 
 Unit/mutation/ownership tests, independent packet oracles, fuzz targets and
-allocation benchmarks are available. Go 1.27.4 macOS ARM64 testing and Linux ARM64
-cross-compilation are recorded; no Linux execution, new hardware/network test,
-Go 1.26 validation or real ThinQ compatibility is asserted. See [testing](testing.md).
+allocation benchmarks are available. Build, vet, unit/race tests and coverage
+pass with Go 1.26.0 and Go 1.27.4 on macOS ARM64; Go 1.26.0 fuzzing is a short
+compatibility smoke check. Previous extended fuzzing and benchmarks refer to
+Go 1.27.4. Linux ARM64 tests are cross-compiled with both versions, not executed;
+no new hardware/network tests or real ThinQ compatibility are asserted. Future
+implementations must repeat minimum-version checks. See [testing](testing.md).

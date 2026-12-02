@@ -35,3 +35,16 @@ coverage percentages are observations of their respective revisions, not a
 permanent acceptance contract. Integration fake clocks, isolation/load tests,
 service regressions, remote Tailscale, reboot/persistence and device trials remain
 future work. No test threshold is invented by this documentation update.
+
+## M1.5-C.2 compatibility verification (2026-12-02)
+
+The earlier statement that the Go 1.26 quality gate was unverified is superseded
+for the current four pure packages. Build, vet, unit/race tests and coverage pass
+with Go 1.26.0 and Go 1.27.4 on macOS ARM64; combined statement coverage is 98.1%
+with each. All 13 fuzz targets pass 10-second Go 1.26.0 compatibility smoke
+campaigns. These short campaigns do not replace extended fuzzing; previous
+extended campaigns and benchmarks refer to Go 1.27.4. Eight Linux ARM64 test
+binaries cross-compile successfully (four packages with each toolchain), without
+Linux ARM64 or Raspberry Pi execution. No operational relay or new hardware/
+network interoperability is validated. Future implementations must repeat the
+minimum-version gate; Go 1.27.4 remains the ordinary development toolchain.

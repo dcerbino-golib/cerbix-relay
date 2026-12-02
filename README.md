@@ -66,8 +66,9 @@ not created until needed. There are no systemd or firewall deployment templates.
 ## Development and verification
 
 The module is `github.com/dcerbino-golib/cerbix-relay` and declares **Go 1.26.0** as
-its minimum. **Go 1.27.4 on macOS ARM64 is the verified development toolchain**;
-compatibility with the declared minimum has not yet been tested. GVM is optional.
+its minimum. The current pure packages have been verified with Go 1.26.0 and
+Go 1.27.4 on macOS ARM64; Go 1.27.4 remains the development toolchain. Future
+implementations must repeat minimum-version checks. GVM is optional.
 The initial production target is Linux ARM64 on Raspberry Pi. Linux ARM64 test
 binaries have been cross-compiled; their execution on that platform is pending.
 

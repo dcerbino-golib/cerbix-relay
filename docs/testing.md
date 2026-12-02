@@ -44,10 +44,16 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o /tmp/cerbix-preflight-linux-
 
 ## Existing evidence and limitations
 
-Go 1.27.4 on macOS ARM64 has been used for unit tests, race detection, coverage,
-sequential fuzz campaigns and allocation benchmarks across the four packages.
-Linux ARM64 test binaries have been cross-compiled; their execution is pending.
-Compatibility with the module's declared Go 1.26.0 minimum remains unverified.
+Go 1.26.0, the declared minimum, and Go 1.27.4, the ordinary development
+toolchain, pass build, vet, unit tests, race detection and coverage for the four
+current pure packages on macOS ARM64. Combined statement coverage is 98.1% with
+each toolchain. All 13 fuzz targets pass short 10-second compatibility smoke
+campaigns with Go 1.26.0; previous extended fuzz campaigns and allocation
+benchmarks refer to Go 1.27.4. Smoke campaigns are not exhaustive validation.
+Eight Linux ARM64 test binaries (four packages with each toolchain) have been
+cross-compiled; none was executed on Linux ARM64 or Raspberry Pi. No operational
+relay or new hardware/network interoperability has been validated. Future
+implementations must repeat the minimum-version compatibility checks.
 Coverage figures are generated from the current revision, not a permanent public
 contract or proof of correctness; use the commands above rather than stale totals.
 

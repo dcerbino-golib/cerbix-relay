@@ -50,3 +50,13 @@ cross-field rules. The approved MX/pending margin is 1000 ms; query ports are
 A later separate [preflight decision](ADR-0009-semantic-preflight.md) checks useful
 SSDP witnesses without changing Decode/Validate acceptance. Formal validity,
 feasibility and runtime authorization remain separate. No CLI is implemented.
+
+## M1.5-C.2 compatibility verification (2026-12-02)
+
+The earlier Go 1.26 compatibility gap is closed for the current pure config
+package. Go 1.26.0 and Go 1.27.4 pass local build, vet, unit/race tests and coverage
+on macOS ARM64. Configuration fuzz targets pass short Go 1.26.0 compatibility
+smoke campaigns; previous extended fuzzing and benchmarks remain Go 1.27.4
+evidence. Linux ARM64 tests cross-compile with both versions but are not executed.
+No host readiness, operational relay or new hardware/network verification is
+claimed. Future implementations must repeat minimum-version checks.

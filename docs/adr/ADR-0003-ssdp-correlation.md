@@ -92,3 +92,14 @@ consolidated in [ADR-0009](ADR-0009-semantic-preflight.md).
 CONFIGID retains the approved 31-bit receive domain, including the upper reserved
 range; structural acceptance does not certify assignment or identity. No egress,
 correlation, LG/DIAL interoperability or real-device framing is claimed.
+
+## M1.5-C.2 compatibility verification (2026-12-02)
+
+The earlier implementation-status statement that Go 1.26 compatibility was
+unverified is superseded for the current pure SSDP package. Go 1.26.0 and
+Go 1.27.4 pass local build, vet, unit/race tests and coverage on macOS ARM64.
+SSDP fuzz targets pass short Go 1.26.0 compatibility smoke campaigns; earlier
+extended fuzzing and benchmarks refer to Go 1.27.4. Linux ARM64 tests compile
+with both toolchains but remain unexecuted. Real-device framing/interoperability,
+authorization, correlation and egress remain unverified or unimplemented as
+stated above. Future implementations require renewed minimum-version checks.

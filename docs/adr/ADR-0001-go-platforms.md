@@ -1,6 +1,6 @@
 # ADR-0001: Go and supported platforms
 
-Status: Accepted; pure Go components implemented, minimum-version verification pending.
+Status: Accepted; current pure components verified with Go 1.26.0 and Go 1.27.4 on macOS ARM64; Linux execution pending.
 Date: 2026-12-01
 
 ## Context
@@ -32,3 +32,15 @@ The initial language/platform decision above is preserved. Pure Go components
 now exist and are tested with Go 1.27.4 on macOS ARM64. Go 1.26 compatibility is
 still unverified; Linux ARM64 evidence is cross-compilation, not execution.
 No Linux transport or production deployment is implemented. See [testing](../testing.md).
+
+## M1.5-C.2 compatibility verification (2026-12-02)
+
+The minimum-version verification gap recorded in Consequences and the earlier
+M1 consolidation above is now closed for the current pure components. Go 1.26.0
+remains the declared minimum; Go 1.27.4 remains the ordinary development
+toolchain. Both pass build, vet, unit/race tests and coverage on macOS ARM64.
+All 13 fuzz targets pass short Go 1.26.0 compatibility smoke campaigns; earlier
+extended campaigns and benchmarks remain Go 1.27.4 evidence. Both toolchains
+cross-compile the four Linux ARM64 test binaries; no Linux or Raspberry Pi
+execution is claimed. Future implementations must repeat minimum-version
+checks. The original Decision and historical evidence are unchanged.

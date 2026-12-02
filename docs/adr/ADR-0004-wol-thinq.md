@@ -38,3 +38,13 @@ Go 1.26 compatibility is not verified. Linux ARM64 has only been checked by
 cross-compiling the tests; those tests were not executed on that platform.
 No new network or hardware tests have been performed. These implementation
 updates do not change the accepted architectural decision above.
+
+## M1.5-C.2 compatibility verification (2026-12-02)
+
+The Go 1.26 verification limitation in the earlier implementation status is
+superseded for the current pure codec. Go 1.26.0 and Go 1.27.4 pass build, vet,
+unit/race tests and coverage on macOS ARM64. Both codec fuzz targets pass short
+Go 1.26.0 compatibility smoke campaigns; previous extended fuzzing and benchmarks
+remain Go 1.27.4 evidence. Both versions cross-compile Linux ARM64 tests without
+executing them. No new hardware/network or operational relay validation is
+claimed. Future implementations must repeat minimum-version checks.
