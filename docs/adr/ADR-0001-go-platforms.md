@@ -1,6 +1,6 @@
 # ADR-0001: Go and supported platforms
 
-Status: Accepted design; implementation has not started.
+Status: Accepted; pure Go components implemented, minimum-version verification pending.
 Date: 2026-12-01
 
 ## Context
@@ -25,3 +25,10 @@ Protocol logic must be testable on macOS and Linux ARM64 builds must be checked.
 Minimum-toolchain compatibility is not yet demonstrated; review the minimum
 against actual APIs and dependencies when implementation starts. No build,
 runtime, or test may require personal-brain, maintainer tokens, or GVM.
+
+## M1 consolidation (2026-12-02)
+
+The initial language/platform decision above is preserved. Pure Go components
+now exist and are tested with Go 1.27.4 on macOS ARM64. Go 1.26 compatibility is
+still unverified; Linux ARM64 evidence is cross-compilation, not execution.
+No Linux transport or production deployment is implemented. See [testing](../testing.md).

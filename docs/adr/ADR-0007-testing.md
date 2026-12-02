@@ -1,6 +1,6 @@
 # ADR-0007: Verification strategy
 
-Status: Accepted design; relay tests have not started.
+Status: Accepted; pure component verification available, runtime/device trials pending.
 Date: 2026-12-01
 
 ## Context
@@ -22,3 +22,16 @@ trials. Record environment, results, and limitations; do not describe future
 tests as passed. Use synthetic public fixtures and independently verify
 representative concatenated-response framing. Acceptance criteria are tracked
 in the [functional specification](../functional-spec.md).
+
+## M1 consolidation (2026-12-02)
+
+The initial strategy remains binding. Unit tests, race detection, fuzz campaigns,
+independent boundary/ownership checks and allocation benchmarks have run on the
+four pure packages with Go 1.27.4 on macOS ARM64. Cross-package ceiling tests and
+maximum-configuration tests now exist. No Linux ARM64 execution, Go 1.26 quality
+gate or hardware/network interoperability is claimed.
+[Testing](../testing.md) documents commands and evidence boundaries. Historical
+coverage percentages are observations of their respective revisions, not a
+permanent acceptance contract. Integration fake clocks, isolation/load tests,
+service regressions, remote Tailscale, reboot/persistence and device trials remain
+future work. No test threshold is invented by this documentation update.

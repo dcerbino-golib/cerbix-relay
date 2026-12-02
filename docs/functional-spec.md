@@ -1,8 +1,22 @@
 # Functional specification
 
-Status: accepted architectural contract with provisional operational parameters.
-No Go relay has been implemented or tested. This document distinguishes binding
-requirements from candidate limits and evidence still needed before acceptance.
+Status: accepted architecture with implemented M1 pure components and provisional
+runtime parameters. WoL/config/SSDP/preflight components are implemented and
+locally tested; no executable relay or network service is available. The runtime
+requirements below remain future acceptance criteria unless explicitly marked.
+
+## Implementation map
+
+| Layer | Implemented contract | Boundary still pending |
+|---|---|---|
+| Configuration | [JSON v1](configuration.md): Decode, Validate, finite defaults | CLI and host readiness |
+| SSDP syntax | [Datagram parsing](ssdp-validation.md): strict CRLF and atomic response concatenation | Representative real-device framing |
+| SSDP semantics | Contextual matrix, typed owned snapshot, target/USN/LOCATION rules | Runtime authorization and egress |
+| WoL | [Exact payload codec](wol-validation.md), standard generation | MAC authorization, scheduler and transmission |
+| Static feasibility | [Preflight](preflight.md), joint witnesses and fail-closed gate | Application integration and runtime prerequisites |
+
+Syntax acceptance, semantic validity, formal Config validity, static feasibility,
+authorization and service availability must never be treated as interchangeable.
 
 ## 1. Scope and terminology
 
@@ -32,8 +46,11 @@ the default route. A missing interface is an explicit startup/runtime error.
 The planned `--check-config` validates configuration without opening network
 sockets or changing host state. `--config` selects the configuration file.
 There is no hot reload in the first version. Operational files stay outside
-the repository. The detailed JSON schema and address-change policy remain work
-for the configuration implementation phase.
+the repository. The [JSON schema](configuration.md) is implemented. Decode applies
+explicit defaults, Validate checks normalized values, and Analyze separately
+checks semantic feasibility. The application must check both its error and
+PassesGate before subsequent host/runtime prerequisites; no caller exists yet.
+Host-interface checks and address-change policy remain future integration work.
 
 ## 3. SSDP message formats and ingress
 
@@ -50,7 +67,10 @@ The wire representation must use validated line framing and header boundaries;
 the display above is not a captured packet or a complete fixture.
 Header names are case-insensitive. Values must be parsed according to their
 semantics; do not lowercase URL paths, UUIDs, or all URNs indiscriminately.
-Compatibility aliases, including LG ThinQ behavior, must be explicit and tested.
+There are no automatic aliases. The explicit strict/lg-thinq profiles currently
+apply identical rules; any future exception requires documented evidence and
+approval. The full implemented [semantic matrix](ssdp-validation.md) distinguishes
+required/optional/unused/forbidden fields and validated/opaque treatment.
 
 Validate source subnet, ingress interface, destination address, and destination
 port before relay processing. Receive destination address, interface index,
@@ -83,8 +103,8 @@ extend state indefinitely or bypass limits.
 
 Accept unicast responses only from authorized device endpoints/interfaces, with
 valid message structure, matching ST, consistent USN, permitted LOCATION, an
-unexpired subscriber, and available rate/resource budget. Validate any USN
-identity constraint configured for that device. Never learn trust from a reply.
+unexpired subscriber, and available rate/resource budget. The current JSON
+schema has no USN identity-pinning field. USN structural coherence is not authentication; do not infer new identities or trust from a reply.
 Do not send unsolicited replies to clients without pending state.
 
 SSDP carries no relay transaction identifier. A shared socket and time windows
@@ -104,11 +124,12 @@ headers from different responses. Framing must be unambiguous and bounded.
 Do not split on an arbitrary occurrence of a start-line inside an input value.
 Do not accept a truncated prefix as a complete response.
 
-Candidate compatibility policy, requiring representative fixtures: concatenate
-only complete, header-only response messages with validated terminators and
-absent or zero Content-Length. Reject the entire datagram when any part has
-ambiguous framing. Independently discard well-framed messages denied by policy.
-This candidate is not an assertion about the observed device's exact framing.
+Implemented syntactic contract: only complete header-only HTTP 200 responses
+may be concatenated, with validated terminators and absent or syntactically zero
+Content-Length. Any malformed part rejects the entire datagram atomically.
+The parser does not perform authorization. Treatment of well-framed but
+semantically/policy-denied messages and any egress serialization remains M2 work.
+The implemented framing is not an assertion about the observed device's framing.
 
 Synthetic parser tests may exercise invented edge cases, but must be labeled
 as synthetic. Acceptance of real-device concatenation requires representative,
@@ -121,17 +142,22 @@ The daemon neither fetches the URL nor proxies or rewrites its resource.
 Validate URL structure and the configured device endpoint policy; reject
 embedded credentials, ambiguous authorities, or unapproved hosts/schemes/ports.
 
-Initial proposed policy: literal IP hosts explicitly associated with the
-device, HTTP/HTTPS schemes, and configured ports; no DNS resolution based on
-received input. Support for hostname-based advertisements is not implied and
-needs a reviewed policy before implementation.
+Implemented URL/endpoint contract: HTTP/HTTPS with canonical literal IPv4 host,
+configured host/scheme/effective port, no DNS, userinfo, fragment or ambiguous
+encoding. See [URL grammar](ssdp-validation.md). Structural parsing and matching
+are separate; optional recognized URLs remain validated wherever present.
+Hostname-based advertisements require a new approved policy, not a fallback.
 
 NOTIFY requires an authorized device source and separate NT/NTS allowlists.
 Search allowlists do not implicitly authorize announcements. Announcements are
 denied until explicitly configured. Handle `ssdp:alive`, `ssdp:byebye`, and
 `ssdp:update` separately. In particular, byebye must not require LOCATION;
-alive/update URL and lifetime fields must follow the selected compatibility
-profile. Validate type/USN consistency and fields required by that message kind.
+alive requires LOCATION/cache/server; update requires LOCATION/boot/config/next,
+not CACHE-CONTROL. The [contextual matrix](ssdp-validation.md) defines conditional
+requirements. Validate type/USN consistency; unknown or unused metadata is not
+implicitly safe for policy, raw logs or forwarding. Alternative URLs such as
+Application-URL require an explicit future egress decision and cannot inherit
+LOCATION matching.
 
 Deduplication must be bounded and account for message kind, device identity,
 ST/NT/NTS, relevant content, route, and recipient where applicable. It must not
@@ -170,7 +196,7 @@ requests cannot schedule overlapping sequences for it. Other devices must not
 be blocked by its cooldown. Coalesce or reject duplicates without growing an
 unbounded backlog; do not replay requests discarded during cooldown later.
 
-Initial timing proposal: three sends at 0/200/400 ms and a two-second cooldown
+Approved initial timing values: three sends at 0/200/400 ms and a two-second cooldown
 after the last actual send. This removes the proof of concept's additional
 blocking sleep after its last send; compatibility must be tested. Errors must
 not cause unlimited retries or immediately bypass the cooldown/rate budget.
@@ -184,28 +210,33 @@ Per-client and per-device controls must be combined with global limits.
 Saturation must reject/coalesce input predictably and preserve process health.
 Do not claim zero amplification merely because requests are allowlisted.
 
-The following are candidate starting parameters, not implemented defaults or
-validated production guarantees:
+The following are approved starting values, now represented by finite config
+fields and parser ceilings, not validated production guarantees or implemented
+runtime enforcement. Full ranges/defaults are in [configuration](configuration.md):
 
-| Parameter | Initial proposal | Evidence still needed |
+| Parameter | Initial contract value | Evidence still needed |
 |---|---:|---|
 | Maximum SSDP UDP payload | 8192 bytes | Representative response sizes and truncation tests |
 | Concatenated messages | 8 | Representative framing and load tests |
 | Headers per message | 64 | Compatibility and malformed-input tests |
 | Bytes per header line | 1024 | Compatibility and parser bounds |
 | Search MX | 1–5 seconds | ThinQ and concurrent-client tests |
-| Pending lifetime cap | 10 seconds | Relation to MX, coalescing, late replies |
+| Pending lifetime | Default/cap 10 seconds; minimum (MXmax+1) seconds | Approved initial 1-second margin is not a late-reply guarantee |
 | Total pending subscribers | 1024 | Memory and fairness measurements |
 | Pending subscribers per client | 16 | Multiple-controller behavior |
-| Query UDP port | 41900 | Firewall and collision checks |
+| Query UDP port | Explicit; 41900 in synthetic example | No default binding; firewall and collision checks |
 | Multicast TTL | 2 | Target deployment isolation |
 | Deduplication window | 1 second | No suppression of required events |
 | WoL send count / spacing | 3 / 200 ms | Wake reliability and scheduler tests |
 | WoL device cooldown | 2 seconds after last send | Flood and compatibility tests |
 
-Packet/byte rates, bursts, output budgets, queue/cache capacities, retry bounds,
-and shutdown timeout must be specified and measured before enabling network
-operation. No missing value may mean unlimited behavior.
+Initial Search/Response rates, bursts, response budgets, queues/cache and WoL
+retry=0 are validated configuration data. Global/per-source WoL, NOTIFY and egress
+budgets, limiter cardinality, accounting and shutdown policy still require M2 or
+integration decisions before network operation. No missing value means unlimited.
+Static preflight requires at least one joint witness per active obligation; it
+does not guarantee runtime capacity, delivery or that every authorized endpoint
+and revision is covered. Reduced coverage is explicitly reported.
 
 Malformed or unauthorized inputs are dropped with bounded counters/logs.
 Socket setup failure closes partially initialized resources; missing capabilities
@@ -252,11 +283,14 @@ specification alone.
 
 Planned techniques include unit tests, fake clocks, parser fuzzing, race detector
 where supported, isolated Linux integration, load tests and authorized device
-tests. None of these relay tests has been executed by this documentation bootstrap.
+tests. [Testing documentation](testing.md) distinguishes the pure tests already
+run from future integration and device trials. Linux ARM64 tests have only been
+cross-compiled; Go 1.26 compatibility remains unverified.
 
 The architectural contract is approved. A complete operational specification
-still depends on the framing fixture, detailed JSON schema, finite quantitative
-budgets, and deployment/privilege evidence. These gaps must remain visible.
+still depends on representative framing evidence, runtime budget/accounting and
+egress decisions, and deployment/privilege evidence. JSON v1 and static preflight
+are implemented; these remaining gates must stay visible.
 
 ## References
 

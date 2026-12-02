@@ -1,5 +1,5 @@
-// Package ssdp parses header-only SSDP datagrams without network operations.
-// It checks syntax and framing, not field semantics or traffic authorization.
+// Package ssdp parses header-only SSDP datagrams and validates their semantics.
+// It performs no network operations or traffic authorization.
 package ssdp
 
 import "errors"

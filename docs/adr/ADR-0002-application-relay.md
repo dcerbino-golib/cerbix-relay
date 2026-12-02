@@ -1,6 +1,6 @@
 # ADR-0002: Application relay instead of bridging
 
-Status: Accepted design; implementation has not started.
+Status: Accepted; pure components implemented, relay transport pending.
 Date: 2026-12-01
 
 ## Context
@@ -23,3 +23,10 @@ or manage the host network automatically.
 Existing unicast connectivity remains the network gateway's responsibility.
 There is no implicit relay of all multicast, discovery types, or VLANs. Future
 protocols or broader topologies require separate design review and bounded policy.
+
+## M1 consolidation (2026-12-02)
+
+The decision above remains the intended runtime boundary. Implemented codecs,
+validators and preflight are pure components, not an operating inter-VLAN relay.
+No bridging, generic forwarding or host management is introduced. See the
+[implementation map](../functional-spec.md).

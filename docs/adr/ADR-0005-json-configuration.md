@@ -31,11 +31,22 @@ not JSON settings. The synthetic configs/example.json is checked automatically.
 Accepted configuration does not grant runtime traffic authorization.
 
 Unit tests, race detection, coverage, decoder/validator fuzzing, and allocation
-benchmarks have been run with Go 1.27.4 on macOS ARM64. Statement coverage is
-97.6% for config; coverage and fuzzing do not prove all-input correctness.
+benchmarks have been run with Go 1.27.4 on macOS ARM64. Coverage measurements
+are revision-specific; coverage and fuzzing do not prove all-input correctness.
 Go 1.26 compatibility remains unverified. Linux ARM64 tests have only been
 cross-compiled, not executed. No new network or hardware tests have been run.
 
 There is no CLI, executable relay, or runtime host verification yet. Config
 validation performs no DNS resolution, interface inspection, port availability
 check, or network IO. The accepted architectural decision above is unchanged.
+
+## M1 consolidation (2026-12-02)
+
+The original strict JSON decision is unchanged. The subsequent approved schema
+uses explicit directional settings, finite defaults and no unknown fields.
+The [complete JSON v1 reference](../configuration.md) now records all fields and
+cross-field rules. The approved MX/pending margin is 1000 ms; query ports are
+1024..65535 excluding 1900 and pertinent conflicts.
+A later separate [preflight decision](ADR-0009-semantic-preflight.md) checks useful
+SSDP witnesses without changing Decode/Validate acceptance. Formal validity,
+feasibility and runtime authorization remain separate. No CLI is implemented.

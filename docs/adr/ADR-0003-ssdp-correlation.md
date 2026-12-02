@@ -33,7 +33,7 @@ It accepts the three exact approved start-lines, strict CRLF header framing,
 no body, no Transfer-Encoding, and absent or syntactically zero Content-Length
 (ASCII SP/HTAB around one `0`). Critical singleton headers reject duplicates
 case-insensitively; unknown repeated headers retain their order. Values preserve
-all bytes after the colon, including OWS and opaque obs-text, for future semantic
+all bytes after the colon, including OWS and opaque obs-text, for separate semantic
 validation. Parsing does not establish that a message is safe to forward.
 
 Limits are explicit and positive, capped at 8192 datagram bytes, eight responses,
@@ -72,8 +72,23 @@ snapshot; validating one Message and forwarding a modified original is unsafe.
 Validation and endpoint matching do not grant traffic authorization.
 
 Unit tests, race detection, coverage, fuzzing, and allocation benchmarks have run
-with Go 1.27.4 on macOS ARM64. Statement coverage is 98.7%. Linux ARM64 tests have
+with Go 1.27.4 on macOS ARM64. Coverage measurements are revision-specific.
+Linux ARM64 tests have
 only been cross-compiled, not executed; Go 1.26 compatibility is unverified.
 Authorization, correlation, transport, and egress remain unimplemented. No new
 network or hardware tests have been performed. Synthetic fixtures do not verify
 LG ThinQ/DIAL compatibility or close the real-device framing gate.
+
+## M1 consolidation (2026-12-02)
+
+The initial shared-socket/correlation decision remains future runtime work.
+The later approved semantic revisions distinguish validated consumed fields from
+opaque unused metadata; generic HTTP USER-AGENT does not infer a UPnP revision,
+and response USN type versions may exceed ST without allowlist equivalence.
+These are explicit refinements, not retroactive claims about the first draft.
+The full implemented [syntax/semantic contract](../ssdp-validation.md) is the
+self-contained reference; numeric minima and per-configuration feasibility are
+consolidated in [ADR-0009](ADR-0009-semantic-preflight.md).
+CONFIGID retains the approved 31-bit receive domain, including the upper reserved
+range; structural acceptance does not certify assignment or identity. No egress,
+correlation, LG/DIAL interoperability or real-device framing is claimed.
