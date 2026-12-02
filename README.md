@@ -108,11 +108,15 @@ commands, evidence boundaries and future gates.
 | Milestone | Scope | Current status |
 |---|---|---|
 | M0 | Bootstrap, documentation, Go module | Completed |
-| M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Components implemented; documentation and remaining portability gates in progress |
+| M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Not started |
 | M3 | Linux transport and integration | Not started |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
+
+Go 1.26.0 is the verified minimum for the current pure components. M2 has not
+started; an operational relay, Linux ARM64 execution and hardware validation
+remain future work.
 
 Do not commit operational configurations, real network/device identifiers,
 credentials, captures or sensitive reports. Use synthetic fixtures; the private
