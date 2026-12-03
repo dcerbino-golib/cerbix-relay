@@ -1,0 +1,332 @@
+// Package service contains pure, single-owner lifecycle components. It performs
+// no I/O and grants no operational dispatch permission.
+package service
+
+import (
+	"math"
+	"net/netip"
+
+	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
+)
+
+// Tick is caller-injected process-local monotonic nanoseconds. Zero is valid.
+type Tick int64
+
+type Code uint8
+
+const (
+	Invalid Code = iota + 1
+	Clock
+	Overflow
+	Denied
+	Full
+	Reference
+	Transition
+	NotFirst
+	ExpiredTime
+	Lifecycle
+)
+
+// Error contains no input identifiers, payload, addresses or wrapped errors.
+type Error struct{ Code Code }
+
+func (e Error) Error() string {
+	names := [...]string{"unknown", "invalid", "clock", "overflow", "denied", "full", "reference", "transition", "order", "expired", "lifecycle"}
+	if e.Code < Invalid || e.Code > Lifecycle {
+		return "pending: unknown"
+	}
+	return "pending: " + names[e.Code]
+}
+func fail(c Code) error { return Error{c} }
+
+type State uint8
+
+const (
+	Reserved State = iota + 1
+	Dispatched
+	Active
+	Failed
+	Cancelled
+	Expired
+)
+
+func terminal(s State) bool { return s >= Failed }
+
+type key struct {
+	owner  *pending
+	serial uint64
+	slot   int32
+}
+
+type SubscriberID struct{ key key }
+type PhysicalID struct{ key key }
+type AttemptID struct{ key key }
+
+// Engine copies share a single owner; concurrent calls are forbidden. Plan and
+// proofs are immutable, but all runtime state is owned by this engine alone.
+type Engine struct{ state *pending }
+
+type subscriber struct {
+	id           uint64
+	client       netip.AddrPort
+	ingress      policy.IngressRef
+	created, end Tick
+	head, count  int32
+	free         int32
+	state        State
+}
+
+type physical struct {
+	id, attempt, order, dispatchSeq uint64
+	dispatch, deadline              Tick
+	endpoint                        policy.Endpoint
+	wire                            []byte
+	outcome                         SendOutcome
+	head, count, free               int32
+	state                           State
+	credit, borrowed, hasOutcome    bool
+}
+
+// Link storage plus proof must fit the approved combined 32+32 byte allowance.
+type membership struct {
+	proof              policy.CorrelationProof
+	sub, phys          int32
+	subNext, subPrev   int32
+	physNext, physPrev int32
+	disabled           bool
+}
+
+type pending struct {
+	plan                          policy.Plan
+	params                        policy.CorrelationParameters
+	subs                          []subscriber
+	phys                          []physical
+	edges                         []membership
+	freeSub, freePhys, freeEdge   int32
+	subsUsed, physUsed, edgesUsed int
+	work, tx                      int
+	unresolved                    int
+	queued                        int
+	wireBytes                     int
+	now                           Tick
+	next, seq, attempted          uint64
+	fault                         bool
+	phase                         uint8
+	cursor                        int
+	sweep                         int
+	capacityCharge                int
+}
+
+func mul(a, b int) (int, bool) {
+	if a < 0 || b < 0 || (b != 0 && a > math.MaxInt/b) {
+		return 0, false
+	}
+	return a * b, true
+}
+func add(a, b int) (int, bool) {
+	if a < 0 || b < 0 || a > math.MaxInt-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+// New acquires limits only from this Plan. No independent config or assessment
+// can be combined with it. An inert Plan produces an engine with no traffic.
+func New(plan policy.Plan) (Engine, error) {
+	p, err := plan.CorrelationParameters()
+	if err != nil {
+		return Engine{}, fail(Invalid)
+	}
+	j, ok := mul(p.PendingTotal, p.Devices)
+	if !ok {
+		return Engine{}, fail(Overflow)
+	}
+	// Approved structural charges, not sizeof/RSS or the final C.4 budget.
+	charge := 0
+	indices, ok := mul(p.PendingTotal, 2)
+	if !ok {
+		return Engine{}, fail(Overflow)
+	}
+	indices, ok = add(indices, p.Devices)
+	if !ok {
+		return Engine{}, fail(Overflow)
+	}
+	for _, term := range [][2]int{{p.PendingTotal, 256 * 3}, {j, 64}, {p.SSDPQueue, p.DatagramBytes}, {indices, 256}} {
+		n, good := mul(term[0], term[1])
+		if !good {
+			return Engine{}, fail(Overflow)
+		}
+		charge, good = add(charge, n)
+		if !good {
+			return Engine{}, fail(Overflow)
+		}
+	}
+	s := &pending{plan: plan, params: p, freeSub: 0, freePhys: 0, freeEdge: -1, capacityCharge: charge}
+	s.subs = make([]subscriber, p.PendingTotal)
+	s.phys = make([]physical, p.PendingTotal)
+	s.edges = make([]membership, j)
+	for i := range s.subs {
+		s.subs[i].free = int32(i + 1)
+		s.phys[i].free = int32(i + 1)
+	}
+	s.subs[len(s.subs)-1].free = -1
+	s.phys[len(s.phys)-1].free = -1
+	if j > 0 {
+		s.freeEdge = 0
+		for i := range s.edges {
+			s.edges[i] = membership{sub: -1, subNext: int32(i + 1)}
+		}
+		s.edges[j-1].subNext = -1
+	}
+	return Engine{s}, nil
+}
+
+func (e Engine) begin(now Tick) (*pending, error) {
+	s := e.state
+	if s == nil {
+		return nil, fail(Invalid)
+	}
+	if now < 0 || now < s.now {
+		return nil, fail(Clock)
+	}
+	if s.seq == math.MaxUint64 {
+		return nil, fail(Overflow)
+	}
+	if now > s.now {
+		s.dirty()
+	}
+	s.now = now
+	s.seq++
+	return s, nil
+}
+
+func (s *pending) subRef(id SubscriberID) (*subscriber, error) {
+	k := id.key
+	if k.owner != s || k.serial == 0 || k.slot < 0 || int(k.slot) >= len(s.subs) {
+		return nil, fail(Reference)
+	}
+	r := &s.subs[k.slot]
+	if r.id != k.serial {
+		return nil, nil
+	}
+	return r, nil
+}
+func (s *pending) physRef(k key, attempt bool) (*physical, error) {
+	if k.owner != s || k.serial == 0 || k.slot < 0 || int(k.slot) >= len(s.phys) {
+		return nil, fail(Reference)
+	}
+	r := &s.phys[k.slot]
+	v := r.id
+	if attempt {
+		v = r.attempt
+	}
+	if r.id == 0 || v != k.serial {
+		return nil, nil
+	}
+	return r, nil
+}
+func (s *pending) liveSub(i int32) bool {
+	r := &s.subs[i]
+	return !s.fault && r.id != 0 && !terminal(r.state) && s.now < r.end
+}
+func (s *pending) liveEdge(i int32) bool {
+	r := &s.edges[i]
+	return r.sub >= 0 && !r.disabled && s.liveSub(r.sub)
+}
+func (s *pending) anyLive(r *physical) bool {
+	for i := r.head; i >= 0; i = s.edges[i].physNext {
+		if s.liveEdge(i) {
+			return true
+		}
+	}
+	return false
+}
+func (s *pending) effective(r *physical) State {
+	if terminal(r.state) {
+		return r.state
+	}
+	if s.fault {
+		return Cancelled
+	}
+	if s.now >= r.deadline {
+		return Expired
+	}
+	if !s.anyLive(r) {
+		return Cancelled
+	}
+	return r.state
+}
+
+type MembershipView struct {
+	Proof    policy.CorrelationProof
+	Physical PhysicalID
+}
+type SubscriberView struct {
+	State        State
+	Client       netip.AddrPort
+	Ingress      policy.IngressRef
+	Created, End Tick
+	Memberships  []MembershipView
+}
+type PhysicalView struct {
+	State                 State
+	Deadline, Dispatch    Tick
+	DispatchSequence      uint64
+	Members               int
+	TXOwned, WorkReserved bool
+}
+
+// Views observe the last injected Tick; Advance or another event observes time.
+// They are diagnostic snapshots, never response eligibility or send authority.
+func (e Engine) Subscriber(id SubscriberID) (SubscriberView, bool) {
+	s := e.state
+	if s == nil {
+		return SubscriberView{}, false
+	}
+	r, err := s.subRef(id)
+	if err != nil || r == nil {
+		return SubscriberView{}, false
+	}
+	v := SubscriberView{State: r.state, Client: r.client, Ingress: r.ingress, Created: r.created, End: r.end}
+	if !terminal(v.State) && (s.fault || s.now >= r.end) {
+		v.State = Cancelled
+		if s.now >= r.end {
+			v.State = Expired
+		}
+	}
+	for i := r.head; i >= 0; i = s.edges[i].subNext {
+		x := s.edges[i]
+		p := &s.phys[x.phys]
+		if s.liveEdge(i) && !terminal(s.effective(p)) {
+			v.Memberships = append(v.Memberships, MembershipView{x.proof, PhysicalID{key{s, p.id, x.phys}}})
+		}
+	}
+	return v, true
+}
+func (e Engine) Physical(id PhysicalID) (PhysicalView, bool) {
+	s := e.state
+	if s == nil {
+		return PhysicalView{}, false
+	}
+	r, err := s.physRef(id.key, false)
+	if err != nil || r == nil {
+		return PhysicalView{}, false
+	}
+	return PhysicalView{s.effective(r), r.deadline, r.dispatch, r.dispatchSeq, int(r.count), r.borrowed, r.credit}, true
+}
+
+type Statistics struct {
+	Subscribers, Physicals, Memberships, Work, TXOwned, WireBytes int
+	Queued                                                        int
+	CapacityCharge                                                int
+	Attempted                                                     uint64
+	Faulted                                                       bool
+}
+
+func (e Engine) Statistics() Statistics {
+	if e.state == nil {
+		return Statistics{}
+	}
+	s := e.state
+	return Statistics{s.subsUsed, s.physUsed, s.edgesUsed, s.work, s.tx, s.wireBytes, s.queued, s.capacityCharge, s.attempted, s.fault}
+}

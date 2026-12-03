@@ -1,0 +1,123 @@
+package service
+
+const CleanupQuantum = 32
+
+// Progress distinguishes runnable cleanup (call Advance again without waiting)
+// from resources awaiting a TX return/outcome, and from complete immediate idle.
+type Progress struct {
+	Steps           int
+	Runnable        bool
+	BlockedTX       bool
+	AwaitingOutcome bool
+	QueuedWork      bool
+}
+
+func (s *pending) dirty() {
+	// Two complete rings cover unlink followed by parent reclamation, regardless
+	// of the current cursor. New events do not reset cursor or allocate timers.
+	s.sweep = 2 * (len(s.subs) + len(s.phys) + len(s.edges))
+}
+
+func (s *pending) unlink(i int32) {
+	x := s.edges[i]
+	sub, phys := &s.subs[x.sub], &s.phys[x.phys]
+	if x.subPrev >= 0 {
+		s.edges[x.subPrev].subNext = x.subNext
+	} else {
+		sub.head = x.subNext
+	}
+	if x.subNext >= 0 {
+		s.edges[x.subNext].subPrev = x.subPrev
+	}
+	if x.physPrev >= 0 {
+		s.edges[x.physPrev].physNext = x.physNext
+	} else {
+		phys.head = x.physNext
+	}
+	if x.physNext >= 0 {
+		s.edges[x.physNext].physPrev = x.physPrev
+	}
+	sub.count--
+	phys.count--
+	s.edges[i] = membership{sub: -1, subNext: s.freeEdge}
+	s.freeEdge = i
+	s.edgesUsed--
+}
+
+// cleanupOne does constant link/slot work. It never walks a secondary list.
+func (s *pending) cleanupOne() {
+	i := s.cursor
+	switch s.phase {
+	case 0:
+		r := &s.subs[i]
+		if r.id == 0 {
+			return
+		}
+		if s.now >= r.end {
+			r.state = Expired
+		} else if s.fault {
+			r.state = Cancelled
+		}
+		if r.count == 0 {
+			s.subs[i] = subscriber{free: s.freeSub}
+			s.freeSub = int32(i)
+			s.subsUsed--
+		}
+	case 1:
+		r := &s.phys[i]
+		if r.id == 0 {
+			return
+		}
+		// Lack of children is known in O(1). The edge pass, not this step,
+		// handles parents whose children became invalid but are still linked.
+		wasReserved := r.state == Reserved
+		if !terminal(r.state) {
+			if s.now >= r.deadline {
+				r.state = Expired
+			} else if r.count == 0 || s.fault {
+				r.state = Cancelled
+			}
+		}
+		if wasReserved && r.state != Reserved {
+			s.queued--
+		}
+		s.releaseWork(r)
+		if terminal(r.state) && r.count == 0 && !r.credit && !r.borrowed && (r.attempt == 0 || r.hasOutcome) {
+			s.phys[i] = physical{free: s.freePhys}
+			s.freePhys = int32(i)
+			s.physUsed--
+		}
+	case 2:
+		x := &s.edges[i]
+		if x.sub < 0 {
+			return
+		}
+		p := &s.phys[x.phys]
+		if !s.liveEdge(int32(i)) || terminal(p.state) || s.now >= p.deadline {
+			s.unlink(int32(i))
+		}
+	}
+}
+
+// Advance executes at most K primitive steps. K is a quantum, NOT a limit on
+// Advance frequency. No real clock, sleep, goroutine or timer is involved.
+func (e Engine) Advance(now Tick) (Progress, error) {
+	s, err := e.begin(now)
+	if err != nil {
+		return Progress{}, err
+	}
+	n := 0
+	for n < CleanupQuantum && s.sweep > 0 {
+		limits := [3]int{len(s.subs), len(s.phys), len(s.edges)}
+		if s.cursor == limits[s.phase] {
+			s.phase = (s.phase + 1) % 3
+			s.cursor = 0
+			continue
+		}
+		s.cleanupOne()
+		s.cursor++
+		s.sweep--
+		n++
+	}
+	return Progress{n, s.sweep > 0, s.tx > 0 || s.unresolved > 0, s.unresolved > 0, s.queued > 0}, nil
+}
