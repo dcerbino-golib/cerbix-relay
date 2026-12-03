@@ -67,13 +67,15 @@ type AttemptID struct{ key key }
 type Engine struct{ state *pending }
 
 type subscriber struct {
-	id           uint64
-	client       netip.AddrPort
-	ingress      policy.IngressRef
-	created, end Tick
-	head, count  int32
-	free         int32
-	state        State
+	id                              uint64
+	client                          netip.AddrPort
+	ingress                         policy.IngressRef
+	created, end                    Tick
+	head, count                     int32
+	free                            int32
+	state                           State
+	responseRefs                    int32
+	responseReserved, responseSpent responseCost
 }
 
 type physical struct {
@@ -97,6 +99,7 @@ type membership struct {
 }
 
 type pending struct {
+	responses                     *responseState
 	plan                          policy.Plan
 	params                        policy.CorrelationParameters
 	subs                          []subscriber

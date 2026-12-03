@@ -150,7 +150,7 @@ func validOutcome(p *physical, now Tick, o SendOutcome) bool {
 	return o.Kind == Indeterminate && o.AttemptAt == 0
 }
 
-func (s *pending) outcome(p *physical, now Tick, o SendOutcome) error {
+func (s *pending) outcome(slot int32, p *physical, now Tick, o SendOutcome) error {
 	if !validOutcome(p, now, o) {
 		return fail(Invalid)
 	}
@@ -176,6 +176,7 @@ func (s *pending) outcome(p *physical, now Tick, o SendOutcome) error {
 			p.state = Failed
 		}
 	}
+	s.responsePhysicalChanged(slot, p.id)
 	s.releaseWork(p)
 	return nil
 }
@@ -200,7 +201,7 @@ func (e Engine) ObserveOutcome(now Tick, id AttemptID, o SendOutcome) error {
 	if err != nil || p == nil {
 		return err
 	}
-	return s.outcome(p, now, o)
+	return s.outcome(id.key.slot, p, now, o)
 }
 
 // ReturnTX confirms that no borrower uses the TX storage. It alone does NOT
@@ -235,7 +236,7 @@ func (e Engine) Teardown(now Tick, id AttemptID) error {
 		return err
 	}
 	if !p.hasOutcome {
-		if err := s.outcome(p, now, SendOutcome{Kind: Indeterminate}); err != nil {
+		if err := s.outcome(id.key.slot, p, now, SendOutcome{Kind: Indeterminate}); err != nil {
 			return err
 		}
 	}
@@ -259,6 +260,7 @@ func (e Engine) Cancel(now Tick, id SubscriberID) error {
 	}
 	if !terminal(r.state) {
 		r.state = Cancelled
+		s.responseSubscriberChanged(id.key.slot, r.id)
 		s.dirty()
 	}
 	return nil

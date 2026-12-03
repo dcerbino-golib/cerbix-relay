@@ -10,12 +10,16 @@ type Progress struct {
 	BlockedTX       bool
 	AwaitingOutcome bool
 	QueuedWork      bool
+	ResponseWork    bool
 }
 
 func (s *pending) dirty() {
 	// Two complete rings cover unlink followed by parent reclamation, regardless
 	// of the current cursor. New events do not reset cursor or allocate timers.
 	s.sweep = 2 * (len(s.subs) + len(s.phys) + len(s.edges))
+	if s.responses != nil && s.responses.used > 0 {
+		s.responses.dirty()
+	}
 }
 
 func (s *pending) unlink(i int32) {
@@ -58,7 +62,7 @@ func (s *pending) cleanupOne() {
 		} else if s.fault {
 			r.state = Cancelled
 		}
-		if r.count == 0 {
+		if r.count == 0 && r.responseRefs == 0 {
 			s.subs[i] = subscriber{free: s.freeSub}
 			s.freeSub = int32(i)
 			s.subsUsed--
@@ -107,7 +111,12 @@ func (e Engine) Advance(now Tick) (Progress, error) {
 		return Progress{}, err
 	}
 	n := 0
-	for n < CleanupQuantum && s.sweep > 0 {
+	for n < CleanupQuantum && (s.sweep > 0 || (s.responses != nil && s.responses.sweep > 0)) {
+		if s.responses != nil && s.responses.sweep > 0 && (s.sweep == 0 || n%2 == 1) {
+			s.responseStep()
+			n++
+			continue
+		}
 		limits := [3]int{len(s.subs), len(s.phys), len(s.edges)}
 		if s.cursor == limits[s.phase] {
 			s.phase = (s.phase + 1) % 3
@@ -119,5 +128,6 @@ func (e Engine) Advance(now Tick) (Progress, error) {
 		s.sweep--
 		n++
 	}
-	return Progress{n, s.sweep > 0, s.tx > 0 || s.unresolved > 0, s.unresolved > 0, s.queued > 0}, nil
+	rr, rb, ready := s.responseProgress()
+	return Progress{Steps: n, Runnable: s.sweep > 0 || rr, BlockedTX: s.tx > 0 || s.unresolved > 0 || rb, AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready}, nil
 }
