@@ -39,3 +39,21 @@ Errors contain closed codes only; no payload or input identifiers are logged.
 No external dependency, socket, host lookup, operational goroutine or timer is
 introduced. These synthetic tests do not establish ThinQ/DIAL interoperability;
 restrictive omissions and lowercase names remain explicit compatibility risks.
+
+`CorrelationParameters()` returns existing limits from the same owned Plan as
+values, without adding defaults or runtime readiness requirements.
+`ProveCorrelation(Candidate)` derives an opaque `CorrelationProof` only for an
+authentic Search or Response of that Plan. `OwnsProof` checks its reference domain.
+The proof keeps a device and configured selector index, message index and immutable
+ingress identity. Search proofs retain no parsed batch, headers, raw or semantic
+snapshot. The validated Search MX is a scalar in the proof. Separate evaluations
+have distinct `IngressRef` identities even for identical bytes.
+
+Response references share one private owned raw datagram per ingress.
+`ReevaluateResponse(IngressRef)` reparses and reapplies per-device policy to those
+original bytes and metadata, preserving the ingress identity and message indices.
+It accepts no replacement bytes or assertions. Newly parsed batches still cannot
+be mixed with other parse instances by `ComposeSSDP`.
+`SearchProofMatchesResponse` is the compact equivalent of the static matcher;
+neither a proof, a reference nor a true match grants pending or dispatch authority.
+There is no serializer from proof, runtime correlation, hold queue or send path.

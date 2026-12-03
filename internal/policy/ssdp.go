@@ -10,6 +10,7 @@ type batch struct {
 	owner    *plan
 	metadata Metadata
 	messages []ssdp.Message
+	origin   *correlationIngress
 }
 type candidate struct {
 	batch    *batch
@@ -72,6 +73,11 @@ func (e Evaluation) Issues() []Issue         { return append([]Issue(nil), e.iss
 // EvaluateSSDP validates the datagram before selecting candidates. Caller input
 // may be changed after this call; it must not be changed concurrently with it.
 func (p Plan) EvaluateSSDP(meta Metadata, data []byte) (Evaluation, error) {
+	return p.evaluateSSDP(meta, data, nil)
+}
+
+// origin is supplied only by ReevaluateResponse, from its private owned raw.
+func (p Plan) evaluateSSDP(meta Metadata, data []byte, origin *correlationIngress) (Evaluation, error) {
 	if err := p.metadata(meta, len(data)); err != nil {
 		return Evaluation{}, err
 	}
@@ -85,8 +91,17 @@ func (p Plan) EvaluateSSDP(meta Metadata, data []byte) (Evaluation, error) {
 	if err != nil {
 		return Evaluation{}, deny(SyntaxDenied)
 	}
-	meta.Interface = strings.Clone(meta.Interface)
-	b := &batch{p.state, meta, msgs}
+	if origin == nil {
+		meta.Interface = strings.Clone(meta.Interface)
+		if meta.Role == SearchIngress || meta.Role == QueryIngress {
+			origin = &correlationIngress{owner: p.state, metadata: meta, messages: uint8(len(msgs)), kind: msgs[0].Kind}
+			if meta.Role == QueryIngress {
+				origin.raw = make([]byte, len(data))
+				copy(origin.raw, data)
+			}
+		}
+	}
+	b := &batch{p.state, meta, msgs, origin}
 	e := Evaluation{source: b}
 	for j, m := range msgs {
 		for i, d := range p.state.cfg.Devices {
