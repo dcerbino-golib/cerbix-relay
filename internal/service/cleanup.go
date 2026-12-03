@@ -128,6 +128,60 @@ func (e Engine) Advance(now Tick) (Progress, error) {
 		s.sweep--
 		n++
 	}
+	return s.progress(n), nil
+}
+
+func (s *pending) progress(steps int) Progress {
 	rr, rb, ready := s.responseProgress()
-	return Progress{Steps: n, Runnable: s.sweep > 0 || rr, BlockedTX: s.tx > 0 || s.unresolved > 0 || rb, AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready}, nil
+	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr, BlockedTX: s.tx > 0 || s.unresolved > 0 || rb, AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready}
+}
+
+// WakeView is a read-only scheduling snapshot at the last observed Tick. A
+// deadline is exclusive: observe it with Advance, then drain Runnable at that
+// same Tick. Flags are not dispatch authority or a promise of a new ticket.
+type WakeView struct {
+	Progress    Progress
+	Deadline    Tick
+	HasDeadline bool
+}
+
+// Wake scans at most P+W+Q primary records, without allocation or a new index.
+// Response association deadlines are minima of their pinned subscriber and
+// physical deadlines; reserved ticket deadlines are included explicitly. Past
+// deadlines are handled by already runnable cleanup, never by polling Wake.
+// Recompute after each observed event; committed borrows require external facts.
+func (e Engine) Wake() (WakeView, error) {
+	s := e.state
+	if s == nil {
+		return WakeView{}, fail(Invalid)
+	}
+	v := WakeView{Progress: s.progress(0)}
+	include := func(end Tick) {
+		if end > s.now && (!v.HasDeadline || end < v.Deadline) {
+			v.Deadline, v.HasDeadline = end, true
+		}
+	}
+	if !s.fault {
+		for i := range s.subs {
+			r := &s.subs[i]
+			if r.id != 0 && !terminal(r.state) {
+				include(r.end)
+			}
+		}
+		for i := range s.phys {
+			r := &s.phys[i]
+			if r.id != 0 && !terminal(r.state) {
+				include(r.deadline)
+			}
+		}
+		if s.responses != nil {
+			for i := range s.responses.tickets {
+				r := &s.responses.tickets[i]
+				if r.id != 0 && r.state == deliveryReserved {
+					include(r.end)
+				}
+			}
+		}
+	}
+	return v, nil
 }

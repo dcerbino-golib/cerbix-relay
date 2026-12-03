@@ -195,12 +195,20 @@ func (e Engine) begin(now Tick) (*pending, error) {
 	if s.seq == math.MaxUint64 {
 		return nil, fail(Overflow)
 	}
-	if now > s.now {
+	if now > s.now && s.hasResidents() {
 		s.dirty()
 	}
 	s.now = now
 	s.seq++
 	return s, nil
+}
+
+// Existing sweeps are still drained after the last resident disappears. Clock
+// movement alone need not start a new sweep of empty, already reclaimed slabs.
+func (s *pending) hasResidents() bool {
+	return s.subsUsed != 0 || s.physUsed != 0 || s.edgesUsed != 0 ||
+		s.work != 0 || s.tx != 0 || s.unresolved != 0 ||
+		(s.responses != nil && (s.responses.used != 0 || s.responses.borrowed != 0 || s.responses.jobs != 0))
 }
 
 func (s *pending) subRef(id SubscriberID) (*subscriber, error) {

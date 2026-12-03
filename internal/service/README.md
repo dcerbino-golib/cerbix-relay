@@ -80,7 +80,7 @@ Lookups by opaque ID are O(1). Read/admission/seal selection scans are finite:
 at most P/W/J configured slots and at most D candidate groups, with byte compares
 bounded by B. Cleanup itself never scans secondary lists inside one step.
 Hold, Response correlation and fanout reservations are implemented below. Final
-global accounting, rate limiting, deduplication and transport remain unimplemented. Synthetic tests do not establish
+operational rate limiting, deduplication and transport remain unimplemented. Controlled resource accounting is described below. Synthetic tests do not establish
 LG ThinQ/DIAL interoperability or Linux execution.
 
 ## Response correlation and delivery reservations (C.3)
@@ -151,7 +151,7 @@ Recovery after fault requires a fresh owner after controlled teardown.
 saturation flag. Physical cumulative metrics saturate; per-request admission
 checks remain bounded by Rp/Rb. Search `Statistics.Work` includes Response job
 credits; Response borrowed storage has its separate counter. These are C.3
-structural/request accounts, not the final global C.4 or M2.4 accounting engine.
+structural/request accounts. The C.4 controlled resource breakdown below is separate from future M2.4 rate accounting.
 
 ## Hold storage handoff and chronological promotion
 
@@ -219,3 +219,81 @@ passes suffice. The cleanup allowance is four conservative worst-case rings
 and each Advance at most32 primitives. No real-time latency or fairness across
 Search/Response is guaranteed if Q stays occupied or the owner stops advancing;
 individual expiry remains authoritative. Correctness requires no M2.6 event barrier.
+
+## Controlled resource accounting and wake contract (C.4)
+
+`Resources() (ResourceAccounting, error)` is a bounded, O(1) value snapshot.
+`Capacity` describes configured envelopes, including lazy arrays not allocated
+and the allowed external copies; `Usage` describes occupied counts, retained
+wire/raw bytes, allocated slab capacity and a conservative retained-data upper
+bound. `Statistics.CapacityCharge` retains its original C.2 meaning. None is a
+heap/RSS measurement or operational output reservation. Arithmetic is checked.
+
+For the verified ARM64 layouts, maximum C.2 slabs are 3465544 B and C.3 slabs
+including proof backing are 29519320 B. A single immutable Plan has a 2097152 B
+allowance (validated config envelope <=637635 B). Compact origins cost at most
+159 B each, including their owned bounded interface string. Search origins are
+bounded by P, Response origins/raw by R. Internal Search and Response wire share
+ONE Q*B capacity. One external payload copy per Q adds Q*B; descriptors add48Q.
+The maximum scoped controlled resident envelope is39485984 B, below45694976 B.
+Individual allowances remain independently binding: no global margin can excuse
+an oversized association, endpoint, cursor, proof or ticket. Layout tests guard
+all constants. This excludes allocator rounding, runtime/GC/stack/kernel memory,
+unreachable garbage and startup Compile/preflight. It is not a process memory cap.
+
+External retention is a caller obligation for M2.6: one owner/Plan, one payload
+copy and one48 B descriptor per shared Q credit. The future lease registry must
+have explicit backing capacity <=Q, without append growth beyond that envelope.
+Search and Response share it. No unbounded history of ID, IngressRef, diagnostic
+view, membership snapshot or payload copies may be retained. Release references
+after resolution/controlled teardown before retiring an owner. Opaque handles
+can keep the entire owner alive; IngressRef can retain raw. These are ordinary Go
+references, with no new revocation/ownership mechanism. Extra queued metadata or
+long-lived diagnostics require an explicit budget, not the unused global margin.
+
+Runtime scratch excludes Compile/preflight startup and already charged resident
+storage. A conservative live-graph proof uses B8192/M8/H64/L1024/D64/P1024:
+semantic domain S49152 B (fixed structs, snapshot/header/opaque backings, typed
+string clones and bounded parsing helpers); parsed batch domain E131072 B;
+service arrays/helpers G262144 B. A semantic domain's allocation-site sum is
+38196 B; a parsed domain's sum is55296 B. Opaque headers alias snapshot strings.
+At most D candidate domains, M prepared-output domains, four nested semantic
+domains, three parser domains and (D+M+8)B wire bytes can coexist, plus G+B.
+Thus runtime scratch <=(D+M+4)S+3E+(D+M+8)B+G+B=5054464 B <8388608 B.
+The wire term conservatively includes all Search groups, prepared output and
+encode/Compose/Payload/final-copy overlap. G covers service arrays, growable
+candidate/issue/group/proof/ID backings and fixed witness/metadata helpers.
+All loop outputs retained by a caller frame are counted; unreachable earlier
+iteration garbage is not live scratch. Response paths have <=M candidates from
+one source device. ObserveResponse's arrays are transient; only raw/proofs are
+transferred to resident slabs. Reevaluate reuses resident raw. PreparedMessage
+retains its Candidate during the synchronous call only; no such graph escapes
+into Engine state. Commit/Resolve/Advance/hooks allocate no proportional backing.
+Tests/overlays check layout, growth capacities and maximum synthetic input graphs;
+B/op or TotalAlloc are not used as peak-memory proofs. Independent review must
+recheck this proof when parser/semantic/egress allocation sites change.
+
+`Wake() (WakeView, error)` reads at the last observed Tick without advancing time
+or sequence. It explicitly scans <=P+W+Q primary records and adds no index,
+allocation proportional to occupancy, timer or goroutine. `HasDeadline` gives
+the earliest future exclusive subscriber/physical/reserved-ticket deadline.
+Response association deadlines are minima of pinned subscriber/physical ends;
+no secondary association scan is hidden. Fault suppresses future logical wakes,
+while cleanup and external returns remain required. Recompute after each event.
+
+M2.6 must process already owned work, apply its operational gates, and drain
+`Progress.Runnable` with repeated Advance at a FIXED Tick. K32 is per-call work,
+not a frequency restriction. `QueuedWork` is unsealed Search work;
+`ResponseWork` is conservative unborrowed jobs/reserved tickets, not a promise of
+a new ticket. `AwaitingOutcome` covers unresolved Search outcomes; `BlockedTX`
+also includes borrowed Response tickets. Track outstanding tickets explicitly.
+When no immediate operation can progress, wait for an external event or the
+reported deadline. At that deadline call Advance and drain at that same Tick.
+Do not busy-loop NextDelivery or interpret a flag as permission to transmit.
+A truly empty owner does not rearm cleanup merely because Tick increases.
+Existing sweeps continue; terminal/pinned resources are not treated as empty.
+The conservative quiescent bound remains8606720 primitive steps at maximum
+capacity, <=268960 full quantum, excluding waits for external facts and real-time
+latency. No cursor reset, new scheduling fairness guarantee or TX completion is
+introduced. Idle sweep cost, initial slab allocation and fanout O(E^2) remain
+separate performance backlog, with independent oracle consolidation in M2.7.

@@ -1,0 +1,144 @@
+package service
+
+import "github.com/dcerbino-golib/cerbix-relay/internal/policy"
+
+// These controlled byte sizes are checked against the actual Go layouts by
+// tests. They exclude allocator rounding, stacks, garbage, runtime and RSS.
+const (
+	ResidentAllowance       = 45694976
+	RuntimeScratchAllowance = 8388608
+	RuntimeScratchUpper     = 5054464
+	planAllowance           = 2097152
+	originAllowance         = 159 // compact origin144 + owned interface name <=15
+)
+
+// CapacityBreakdown reports configured controlled-data envelopes, including
+// capacity not yet allocated. Plan is an allowance, not a measured heap size.
+// InternalWire is ONE Q bank shared by Search and Response. ResponseSlabs also
+// includes the separately allocated bounded proof backings, once per origin.
+type CapacityBreakdown struct {
+	PendingSlabs, ResponseSlabs, Plan                  int
+	SearchOrigins, ResponseOrigins, ResponseRaw        int
+	InternalWire, ExternalPayload, ExternalDescriptors int
+	ScopedResident                                     int
+	ResidentLimit, ScratchUpper, ScratchLimit          int
+}
+
+// ResourceUsage reports internal occupancy separately from configured capacity.
+// RetainedUpper includes Plan allowance and owned string envelopes; it is not
+// a heap measurement. External copies are unknown to this pure owner and are
+// deliberately reported only as capacity in CapacityBreakdown.
+type ResourceUsage struct {
+	AllocatedSlabs, ResponseProofBacking             int
+	SearchWire, ResponseWire, ResponseRaw            int
+	Subscribers, Physicals, Memberships, WorkCredits int
+	ResponseOrigins, HoldOrigins, ResponseJobs       int
+	RetainedUpper                                    int
+}
+
+type ResourceAccounting struct {
+	Capacity CapacityBreakdown
+	Usage    ResourceUsage
+}
+
+// byteTerms checks every multiplication and addition before using the sum.
+func byteTerms(terms ...[2]int) (int, error) {
+	total := 0
+	for _, term := range terms {
+		n, ok := mul(term[0], term[1])
+		if !ok {
+			return 0, fail(Overflow)
+		}
+		total, ok = add(total, n)
+		if !ok {
+			return 0, fail(Overflow)
+		}
+	}
+	return total, nil
+}
+
+func capacityBreakdown(p policy.CorrelationParameters) (CapacityBreakdown, error) {
+	j, ok := mul(p.PendingTotal, p.Devices)
+	if !ok {
+		return CapacityBreakdown{}, fail(Overflow)
+	}
+	r, ok := add(min(p.PendingTotal, p.SSDPQueue), p.SSDPQueue)
+	if !ok {
+		return CapacityBreakdown{}, fail(Overflow)
+	}
+	rp, ok := mul(r, p.PendingTotal)
+	if !ok {
+		return CapacityBreakdown{}, fail(Overflow)
+	}
+	rm, ok := mul(r, p.Messages)
+	if !ok {
+		return CapacityBreakdown{}, fail(Overflow)
+	}
+	v := CapacityBreakdown{Plan: planAllowance, ResidentLimit: ResidentAllowance, ScratchUpper: RuntimeScratchUpper, ScratchLimit: RuntimeScratchAllowance}
+	var err error
+	v.PendingSlabs, err = byteTerms([2]int{1, 328}, [2]int{p.PendingTotal, 312}, [2]int{j, 48})
+	if err != nil {
+		return CapacityBreakdown{}, err
+	}
+	v.ResponseSlabs, err = byteTerms([2]int{1, 344}, [2]int{r, 144}, [2]int{rp, 112}, [2]int{p.SSDPQueue, 688}, [2]int{rm, 16}, [2]int{p.Devices, 18})
+	if err != nil {
+		return CapacityBreakdown{}, err
+	}
+	fields := []struct {
+		dst          *int
+		count, width int
+	}{
+		{&v.SearchOrigins, p.PendingTotal, originAllowance}, {&v.ResponseOrigins, r, originAllowance},
+		{&v.ResponseRaw, r, p.DatagramBytes}, {&v.InternalWire, p.SSDPQueue, p.DatagramBytes},
+		{&v.ExternalPayload, p.SSDPQueue, p.DatagramBytes}, {&v.ExternalDescriptors, p.SSDPQueue, 48},
+	}
+	for _, f := range fields {
+		*f.dst, err = byteTerms([2]int{f.count, f.width})
+		if err != nil {
+			return CapacityBreakdown{}, err
+		}
+	}
+	v.ScopedResident, err = byteTerms([2]int{1, v.PendingSlabs}, [2]int{1, v.ResponseSlabs}, [2]int{1, v.Plan}, [2]int{1, v.SearchOrigins}, [2]int{1, v.ResponseOrigins}, [2]int{1, v.ResponseRaw}, [2]int{1, v.InternalWire}, [2]int{1, v.ExternalPayload}, [2]int{1, v.ExternalDescriptors})
+	if err != nil {
+		return CapacityBreakdown{}, err
+	}
+	return v, nil
+}
+
+// Resources is an O(1), allocation-bounded snapshot of capacity and occupancy.
+// It preserves Statistics.CapacityCharge's original C.2 meaning. It creates no
+// reservation or send authority and imposes no new configuration requirements.
+func (e Engine) Resources() (ResourceAccounting, error) {
+	s := e.state
+	if s == nil {
+		return ResourceAccounting{}, fail(Invalid)
+	}
+	c, err := capacityBreakdown(s.params)
+	if err != nil {
+		return ResourceAccounting{}, err
+	}
+	u := ResourceUsage{AllocatedSlabs: c.PendingSlabs, SearchWire: s.wireBytes, Subscribers: s.subsUsed, Physicals: s.physUsed, Memberships: s.edgesUsed, WorkCredits: s.work}
+	if r := s.responses; r != nil {
+		// Only proof backings of occupied batches exist; all other Response
+		// slabs have exact configured capacity, even after the last drain.
+		proofCapacity, err := byteTerms([2]int{len(r.batches), s.params.Messages * 16})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		u.AllocatedSlabs, err = byteTerms([2]int{1, c.PendingSlabs}, [2]int{1, c.ResponseSlabs - proofCapacity})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		u.ResponseProofBacking, err = byteTerms([2]int{r.used, s.params.Messages * 16})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		u.ResponseOrigins, u.HoldOrigins, u.ResponseJobs = r.used, r.held, r.jobs
+		u.ResponseRaw, u.ResponseWire = r.rawBytes, r.wireBytes
+	}
+	u.RetainedUpper, err = byteTerms([2]int{1, u.AllocatedSlabs}, [2]int{1, u.ResponseProofBacking}, [2]int{1, c.Plan}, [2]int{u.Subscribers, originAllowance}, [2]int{u.ResponseOrigins, originAllowance}, [2]int{1, u.ResponseRaw}, [2]int{1, u.SearchWire}, [2]int{1, u.ResponseWire})
+	if err != nil {
+		return ResourceAccounting{}, err
+	}
+	return ResourceAccounting{c, u}, nil
+}
