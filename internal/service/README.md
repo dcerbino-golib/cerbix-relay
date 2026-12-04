@@ -304,11 +304,11 @@ latency. No cursor reset, new scheduling fairness guarantee or TX completion is
 introduced. Idle sweep cost, initial slab allocation and fanout O(E^2) remain
 separate performance backlog, with independent oracle consolidation in M2.7.
 
-## M2.3 candidate: NOTIFY deduplication (pending independent review)
+## M2.3: NOTIFY deduplication
 
 The approved M2.3-B refinement interprets the bounded history requirement in
 functional specification §6 and ADR-0003 as M2.2 work lifecycle identities plus
-NOTIFY history. The normative documents will be aligned at M2.3-D. There is no
+NOTIFY history. Specification §6 and ADR-0003 now reflect that decision. There is no
 Search/Response WorkGuard bank, cross-ingress temporal suppression, or EchoTx
 view. WoL is independent. Exact local echoes are already rejected by D2; a
 source-rewritten reflection cannot reliably be distinguished from legitimate
@@ -407,7 +407,9 @@ worker cancellation, bounded retention, actual fact binding and teardown. M3
 attests origin/route/interfaces and outcomes; M4 constrains topology/firewall;
 M5 verifies ThinQ/DIAL, local/reflected traffic and performance/RSS on hardware.
 No worker, socket, timer, operational AttemptStarted, limiter or scheduler is
-implemented here. M2.3 is not complete until independent review and closure.
+implemented here. The pure M2.3 implementation is committed as
+`ea881e2be3582545ea7e6c178afbd68e63624e53`, independently reviewed and closed.
+M2 remains in progress; the next phase is M2.4 rate limiting and accounting.
 
 The full `NotifyReservation` and its Endpoint are immediate call results, not
 objects for an unbounded retained job history. The future binder may retain only
@@ -415,3 +417,45 @@ its bounded lease/payload descriptor (24+24 B), with fixed endpoint bindings
 shared from its Plan setup. The temporary Endpoint view is part of call scratch,
 not an additional per-credit resident endpoint array. No such binder/registry
 or external-retention enforcement is implemented by this cache.
+
+### Scratch clarification (NR-01)
+
+The positive NOTIFY path has one pertinent device and at most five semantic
+S domains and three parser domains. This is not a one-message/one-Issue bound
+for every input carrying NotifyIngress metadata: up to eight syntactically valid
+Response messages can parse on that role, yielding eight denied Issues and zero
+Candidate/cache. The negative path is already covered by the approved parser/G
+allowances. The independent allocation-site/liveness review and
+`TestIndependentNotifyNegativeParserDomains` establish that distinction.
+The earlier local scratch proof is preserved; its one-Issue premise is superseded
+by this additive correction. New fixed scratch is 3684≤4096 B, with cumulative
+runtime scratch5058560≤8388608 B. This is a structural live-data bound, not RSS,
+TotalAlloc or a runtime high-water measurement. Startup remains separate.
+
+### Binding M2.6 contract (NR-02)
+
+The binder MUST privately acquire the authentic lease, exact authorized wire
+and Plan-derived endpoint from the call-scoped NotifyReservation as one
+non-substitutable association. No payload mutation after acquisition and no
+re-pairing between lease, payload and endpoint is allowed. A fingerprint, a
+cache miss or arbitrary externally supplied bytes cannot reconstruct authority.
+ClaimOnce MUST consume that SAME association before any operational attempt.
+
+Use a bounded registry, at most one payload copy per SHARED Q credit and no
+unlimited retention of handles, views or results. Outcome and ReturnTX are
+attested independent facts; ownership must be reconciled through resolution
+and controlled teardown. Apply any operational deadline stricter than the
+reservation without renewal, and respect irreversible global fault before the
+actual attempt. A borrowed buffer is not itself permission to transmit.
+M2.6 must add negative tests for mutation, re-pairing, replay, double ClaimOnce,
+fault and exact ownership release. None of the binder is implemented here.
+The 152+96=248≤256 B feasibility observation does NOT approve a future layout;
+M2.6 must recount ALL coordinator/registry resources before claiming the bound.
+
+The final scoped resident envelope is 39980832≤45694976 B and runtime scratch
+5058560≤8388608 B: total 45039392≤54083584 B. Margins are 5714144 resident,
+3330048 scratch and9044192 total bytes, not authority to increase any allowance.
+Capacity, occupancy, actual backing, conditional external retention and startup
+remain distinct. M2.7 must consolidate the independent oracles/probes, preserve
+C1 copyConfig/F1 raw-copy backlog and recheck cumulative quality/budgets;
+checkpoint D is due only after M2 completion. WoL scheduling remains M2.5.

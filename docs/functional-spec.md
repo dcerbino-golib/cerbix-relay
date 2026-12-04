@@ -1,9 +1,9 @@
 # Functional specification
 
-Status: accepted architecture with implemented M1 pure components and provisional
-runtime parameters. WoL/config/SSDP/preflight components are implemented and
-locally tested; no executable relay or network service is available. The runtime
-requirements below remain future acceptance criteria unless explicitly marked.
+Status: accepted architecture with implemented M1 components and M2.1–M2.3 pure
+policy, SSDP correlation and NOTIFY deduplication. No executable relay or network
+service is available. Operational integration and device validation below remain
+future acceptance criteria; §6 defines the completed pure deduplication scope.
 
 ## Implementation map
 
@@ -14,6 +14,8 @@ requirements below remain future acceptance criteria unless explicitly marked.
 | SSDP semantics | Contextual matrix, typed owned snapshot, target/USN/LOCATION rules | Runtime authorization and egress |
 | WoL | [Exact payload codec](wol-validation.md), standard generation | MAC authorization, scheduler and transmission |
 | Static feasibility | [Preflight](preflight.md), joint witnesses and fail-closed gate | Application integration and runtime prerequisites |
+| Static policy/egress | Owned conjunctive selectors, validated filtered output, compact provenance | Operational dispatch authority |
+| SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, resource/Wake views | Rate limiting, single-owner operational binder and UDP transport |
 
 Syntax acceptance, semantic validity, formal Config validity, static feasibility,
 authorization and service availability must never be treated as interchangeable.
@@ -127,8 +129,9 @@ Do not accept a truncated prefix as a complete response.
 Implemented syntactic contract: only complete header-only HTTP 200 responses
 may be concatenated, with validated terminators and absent or syntactically zero
 Content-Length. Any malformed part rejects the entire datagram atomically.
-The parser does not perform authorization. Treatment of well-framed but
-semantically/policy-denied messages and any egress serialization remains M2 work.
+The parser does not perform authorization. Pure policy/egress and correlation
+filter well-framed but semantically/policy-denied messages individually; operational
+dispatch remains future integration work.
 The implemented framing is not an assertion about the observed device's framing.
 
 Synthetic parser tests may exercise invented edge cases, but must be labeled
@@ -159,14 +162,68 @@ implicitly safe for policy, raw logs or forwarding. Alternative URLs such as
 Application-URL require an explicit future egress decision and cannot inherit
 LOCATION matching.
 
-Deduplication must be bounded and account for message kind, device identity,
-ST/NT/NTS, relevant content, route, and recipient where applicable. It must not
-suppress all announcements for a device's full advertised cache lifetime.
+The bounded history requirement is implemented by the M2.2 identity/lifecycle
+model and a single cache E exclusively for NOTIFY. Search/Response have no
+WorkGuard cache and no temporal suppression across ingress events. M2.2 owner,
+serial and slot identities, one-use transitions and ABA protection provide pure
+work idempotence; Reserved coalescing remains unchanged. Operational ClaimOnce
+is still required. E does not acquire/release Search/Response Q credits; its
+independence does not remove future competition for the single global Q bank.
+WoL is independent of this cache and its deduplication window.
 
-Prevent loops using explicit one-way flows, ingress/egress interface checks,
-local-source exclusion, bounded forwarded-message history, and disabled
-multicast loopback. Multiple relay instances and external reflectors need
-documented deployment constraints; disabling loopback alone is insufficient.
+A contextual Notify48 key contains WireDigest32, recipient IPv4/port, wire length,
+and exact device/protocol/kind/subtype/route/ingress-side/egress-side/version
+bytes. Plan/owner and fixed interface bindings are implicit. Device source UDP
+port must be nonzero under D2 but is excluded from key identity; no source-port
+pinning is added. SHA-256 from the Go standard library hashes ASCII
+`cerbix-relay:ssdp:wire:v1`, a u32 big-endian wire length, then the exact filtered
+egress bytes. Identity is intentionally byte-exact, with no extra semantic
+normalization or URL rewriting. Hash equality is only a veto, never authority;
+the accepted theoretical collision risk is false denial only.
+
+Each authentic operation reserves separately; identical reservations may coexist
+before the first Accepted. Dispatch is one-use and rechecks confirmed history.
+History is confirmed only by Accepted with a known actual attempt time:
+`HistoryEnd = attemptAt + Δ`. Its deadline is exclusive; no sliding TTL, implicit
+renewal or automatic retry is allowed. Late Accepted cannot restart an expired
+window at observation time. FailedSend, Indeterminate and NotSent do not confirm
+Notify history. Outcome and ReturnTX are independent facts; unresolved ownership
+pins records even after history expiry. No Accepted is inferred from a Response
+DeliveryAttempted result. No live eviction is allowed; Full fails closed for the
+new Notify operation, with atomic rollback and no permissive bypass. Legitimate
+identical NOTIFY retransmissions within Δ after Accepted may be suppressed;
+that accepted risk requires M5 interoperability tests, not the advertised max-age.
+
+The original general WorkGuard/EchoTx proposal is superseded. With correct D2,
+an exact local echo already has an excluded local/relay source; a source-rewritten
+reflection would not match an exact echo tuple. An additional EchoTx veto adds
+no demonstrated protection in that model and can confuse legitimate traffic.
+There is no general EchoTx view. D2 remains unchanged and normative: explicit
+one-way roles/routes/interfaces and endpoints, complete nontruncated metadata,
+NonLocal origin, local-source exclusion and configured device/client selectors.
+M3 must attest origin against all local addresses and apply the actual bindings
+and disabled multicast loopback; the pure policy does not inspect the host.
+Multiple relay instances and external reflectors require M3/M4 deployment
+constraints. Anti-loop operation is not verified before M3/M5, and rewritten
+reflections cannot be promised distinguishable from legitimate packets.
+
+### M2.6 binding requirement (NR-02)
+
+NotifyReservation is call-scoped, not a SendIntent. The future single-owner binder
+must privately acquire the authentic lease, exact authorized wire and Plan-derived
+endpoint as one non-substitutable association. No payload mutation after acquisition,
+no re-pairing of lease/payload/endpoint and no authorization reconstructed from a
+fingerprint or arbitrary bytes is allowed. ClaimOnce must consume that SAME
+association. A valid cache lease or a cache miss does not replace operational gates.
+
+Retain at most one payload copy per shared Q credit, with a bounded registry and
+no unlimited history of handles or views. Outcome and ReturnTX must be attested
+and ownership reconciled through final resolution/teardown. Enforce any operational
+deadline stricter than the reservation without renewing it, and respect global
+fault before any actual attempt. The structural feasibility 152+96=248≤256 B
+is not approval of a future M2.6 layout: all coordinator resources must be recounted.
+M2.6 acceptance must include negative mutation, re-pairing, replay, double ClaimOnce,
+fault and ownership-release tests. None of that operational binder is implemented here.
 
 ## 7. WoL formats, policy, and scheduling
 

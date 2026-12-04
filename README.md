@@ -3,9 +3,9 @@
 Selective application-level SSDP and Wake-on-LAN relay between VLANs, written in Go.
 
 **Early development: pure protocol, configuration, static policy and SSDP
-correlation components are implemented through M2.2. There is no executable
-relay, CLI, running service, installation
-procedure or published release.** The first proposed release is v0.1.0, using
+correlation and NOTIFY deduplication components are implemented through M2.3.
+There is no executable relay, CLI, running service, installation procedure or
+published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
 ## Purpose and boundaries
@@ -37,21 +37,30 @@ no Raspberry Pi deployment or network validation of this Go relay is claimed.
 | `internal/ssdp` | Datagram framing, semantic validation, typed owned results, URL parsing/matching | Transport and deduplication; policy/egress and correlation are separate packages |
 | `internal/preflight` | Exact limits mapping, per-capability feasibility, joint coverage, fail-closed gate | Host readiness and operational runtime prerequisites |
 | `internal/policy` | Owned conjunctive policy, safe SSDP/WoL egress preparation, compact correlation provenance | Operational dispatch authorization |
-| `internal/service` | Pure SSDP pending, pre-seal coalescing, Accepted-only hold/correlation, endpoint fanout, resource accounting and wake views | Deduplication, rate limiting, WoL scheduling, operational coordinator and UDP transport |
+| `internal/service` | Pure SSDP pending, pre-seal coalescing, Accepted-only hold/correlation, endpoint fanout, NOTIFY-only deduplication, resource accounting and wake views | Rate limiting, WoL scheduling, operational coordinator and UDP transport |
 
 Syntax, semantics, configuration validity, static feasibility, runtime
 authorization and service availability are different checks. None of the current
 packages opens sockets or grants permission to forward traffic. Configuration
 loading reads from a caller-owned reader; it does not inspect the host.
 
-M2.2 is complete for the pure correlation engine. Verified maxima are P=W=1024,
-D=64, J=65536, shared Q=128, H=128 and R=256, with a 32-primitive cleanup quantum.
-The structural controlled resident envelope is 39,485,984 B within 45,694,976 B;
-runtime scratch is bounded by 5,054,464 B within 8,388,608 B on verified ARM64
-layouts. These bounds assume one owner/Plan and at most one external payload
-copy plus a 48 B descriptor per shared Q credit. Capacity and current occupancy
-are distinct; startup, runtime/allocator overhead and physical RSS are separate.
-Fixed-Tick quiescent cleanup is bounded by 8,606,720 primitives, excluding waits
+M2.2 correlation and M2.3 NOTIFY deduplication are complete in the pure model.
+M2.3 implementation commit `ea881e2be3582545ea7e6c178afbd68e63624e53` passed
+independent review. NR-01's negative-path scratch premise is corrected additively;
+NR-02 is a binding M2.6 lease/wire/endpoint immutability and ClaimOnce requirement.
+The cache E is exclusively NOTIFY: no temporal cross-ingress Search/Response
+suppression or general EchoTx view; M2.2 identities/lifecycle remain authoritative.
+Operational anti-loop behavior and ThinQ/DIAL interoperability still require M3/M5.
+
+Verified maxima are P=Wphysical=1024, D=64, J=65536, shared Q=128, H=128, R=256,
+E=4096 and unfinished Notify≤min(E,Q)≤128. The structural controlled resident
+envelope is 39,980,832 B within 45,694,976 B; runtime scratch is 5,058,560 B within
+8,388,608 B, totaling 45,039,392 B within 54,083,584 B. These assume one owner/Plan,
+a bounded future registry and one external payload copy plus a 48 B descriptor per
+shared Q credit. Capacity, occupancy, backing allocation and conditional external
+retention are distinct; startup, allocator/runtime overhead and RSS are separate.
+One K32 cleanup quantum is shared; fixed-Tick quiescent cleanup is bounded by
+8,610,816 primitives (269,088 full quanta), Wake by 6,272 records, excluding waits
 for external TX/outcome facts. No real-time latency or Raspberry Pi memory
 measurement is claimed. See [service contracts](internal/service/README.md).
 
@@ -70,7 +79,7 @@ internal/ssdp/         syntax, semantics, targets and LOCATION
 internal/wol/          Wake-on-LAN payload codec
 internal/preflight/    static configuration feasibility
 internal/policy/       static authorization, egress and compact provenance
-internal/service/      pure SSDP correlation, lifecycle and resource accounting
+internal/service/      pure SSDP correlation, NOTIFY dedup and resource accounting
 configs/example.json  synthetic example, not production configuration
 docs/                  contracts and validation documentation
 docs/adr/              accepted decisions and their evolution
@@ -125,13 +134,13 @@ commands, evidence boundaries and future gates.
 |---|---|---|
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
-| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | In progress; M2.1 and M2.2 completed; next M2.3 deduplication/anti-loop |
+| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | In progress; M2.1–M2.3 completed; next M2.4 rate limiting and accounting |
 | M3 | Linux transport and integration | Not started |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
 Go 1.26.0 is the verified minimum for the current pure components. M2 is not
-complete: deduplication, rate limiting, WoL scheduling, operational coordination
+complete: rate limiting, WoL scheduling, operational coordination
 and the overall M2 quality gate remain future work. There is no production-ready
 relay; Linux ARM64 execution and hardware validation remain pending.
 

@@ -1,6 +1,6 @@
 # ADR-0003: SSDP contract and correlation
 
-Status: Accepted design; syntactic parser and semantic validation implemented; correlation pending.
+Status: Accepted design; pure policy/correlation and NOTIFY deduplication implemented through M2.3; operational integration pending.
 Date: 2026-12-01
 
 ## Context
@@ -103,3 +103,57 @@ extended fuzzing and benchmarks refer to Go 1.27.4. Linux ARM64 tests compile
 with both toolchains but remain unexecuted. Real-device framing/interoperability,
 authorization, correlation and egress remain unverified or unimplemented as
 stated above. Future implementations require renewed minimum-version checks.
+
+## M2.3 consolidation (2026-12-04)
+
+This section supersedes earlier historical implementation-scope statements.
+M2.1/M2.2 implement pure policy/egress, provenance, pending/coalescing and
+Accepted-only correlation/fanout. M2.3 NOTIFY deduplication is implemented and
+independently reviewed at commit `ea881e2be3582545ea7e6c178afbd68e63624e53`.
+The operational coordinator, transport and real-device gates remain pending.
+
+The final bounded-history decision is M2.2 identity/lifecycle idempotence plus
+one cache E exclusively for NOTIFY. There is no Search/Response WorkGuard,
+no cross-ingress temporal Search/Response suppression and no general EchoTx view.
+Original proposal A's broader guards duplicated M2.2 one-use/ABA protection and
+could let a Search consume the cache capacity needed by its own Response.
+An exact echo is already excluded by correct D2; an identity-rewritten reflection
+cannot reliably be recognized by an exact tuple. The simpler scope preserves
+legitimate retries, coalescing, causal hold and recipient fanout without a new
+cache dependency. Independence from E does not eliminate shared-Q contention.
+WoL scheduling/cooldown remain independent of NOTIFY history.
+
+D2 is unchanged and normative: validate role, route, interface, IPv4 endpoints,
+length/truncation, configured sources and NonLocal origin before cache admission.
+M3 must attest all local-source exclusion/bindings and disable multicast loopback;
+multiple relays/reflectors require deployment constraints. No operational
+anti-loop, ThinQ/DIAL or rewritten-reflection guarantee is established before M3/M5.
+
+Notify48 uses a 32 B SHA-256 digest of ASCII `cerbix-relay:ssdp:wire:v1`, u32
+big-endian length and exact filtered egress wire; recipient IPv4/port, length and
+eight context tags are exact. Plan/owner/bindings are implicit; device source
+port is checked nonzero but excluded. No extra semantic normalization is added.
+A fingerprint is only a veto and never reconstructs provenance or send authority;
+the theoretical collision risk is accepted solely as false denial.
+
+Separate operations may reserve before Accepted; dispatch is one-use and
+rechecks history. Only Accepted with a known attempt time confirms history,
+ending exclusively at attemptAt+Δ, never observationAt+Δ. No sliding TTL,
+implicit renewal, extra retry or live eviction is permitted. Full is fail-closed
+and atomic. Outcome and ReturnTX remain independent; expired history can remain
+pinned until ownership/outcome reconciliation. FailedSend/Indeterminate/NotSent
+create no confirmed history, and Response DeliveryAttempted is not Accepted.
+Identical legitimate NOTIFY retransmissions can be suppressed within Δ; M5 must
+validate that accepted interoperability risk.
+
+NR-02 is a binding M2.6 requirement: privately acquire a call-scoped
+NotifyReservation's authentic lease, exact wire and Plan-derived endpoint as a
+non-substitutable association. Do not mutate payload, re-pair fields or infer
+authority from arbitrary bytes/hash. ClaimOnce must use that same association,
+with one payload copy per shared Q credit, a bounded registry and bounded handle
+retention. Attest outcome/ReturnTX and reconcile ownership; enforce any stricter
+operational deadline without renewal and global fault before an actual attempt.
+152+96=248≤256 B is feasibility only, not approval of the coordinator layout.
+M2.6 must recount its resources and test mutation, re-pairing, replay, double
+ClaimOnce, fault and ownership release. See the normative
+[deduplication and binder contract](../functional-spec.md#6-location-announcements-duplication-and-loops).
