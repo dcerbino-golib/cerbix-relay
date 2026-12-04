@@ -1,6 +1,7 @@
 package service
 
 import (
+	r "github.com/dcerbino-golib/cerbix-relay/internal/ratelimit"
 	"math"
 	"net/netip"
 	"slices"
@@ -138,6 +139,10 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 	if s.fault {
 		return ResponseAdmission{}, fail(Lifecycle)
 	}
+	scope, err := s.ratePre(meta, len(raw))
+	if err != nil {
+		return ResponseAdmission{}, err
+	}
 	if meta.Role != policy.QueryIngress || len(raw) > s.params.DatagramBytes {
 		return ResponseAdmission{}, fail(Denied)
 	}
@@ -148,6 +153,9 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 	cs := ev.Candidates()
 	if len(cs) == 0 {
 		return ResponseAdmission{}, fail(Denied)
+	}
+	if _, err = s.rateSemantic(scope, r.ResponseAdmission, len(cs)); err != nil {
+		return ResponseAdmission{}, err
 	}
 	b := responseBatch{seq: s.seq, revision: s.seq, workSequence: s.seq, nextDeadline: Tick(math.MaxInt64), rawBytes: len(raw), ticket: -1}
 	proofs := make([]policy.CorrelationProof, s.params.Messages)

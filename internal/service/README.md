@@ -459,3 +459,99 @@ Capacity, occupancy, actual backing, conditional external retention and startup
 remain distinct. M2.7 must consolidate the independent oracles/probes, preserve
 C1 copyConfig/F1 raw-copy backlog and recheck cumulative quality/budgets;
 checkpoint D is due only after M2 completion. WoL scheduling remains M2.5.
+
+## Accounted model (M2.4 candidate)
+
+`NewAccounted` creates one private rate Bank from the same immutable Plan.
+Copies of Engine share that owner. There is no attach, reset or hot reload.
+`New` remains the structural model for regressions and cannot produce Offers.
+Every legacy Search/Response/Notify entry point on an accounted owner uses the
+same admission, reservation and settlement hooks as the Offer paths.
+
+Pre-parser globals are separate by attested ingress role and charged even for
+malformed/truncated input. D2 precedes client/device scope creation. Search and
+Wake use IPv4 identity without UDP ports. Response admission charges each
+eligible message once, before hold; reevaluation never repeats that charge.
+Notify history hits still pay admission. E remains independent from pending.
+Temporal egress uses packet buckets only; exact message/byte capacity and P7-R
+logical-per-subscriber versus physical-union accounting remain mandatory.
+
+The Bank owns the 16P subscriber-client links. A pin is committed with its new
+subscriber and unpinned only at authoritative recycle. A terminal subscriber
+still resident through witnesses keeps its pin. ClientForSubscriberAt is used
+only after native identity, witness, membership and endpoint checks; its
+ClientRef is temporary and never retained by jobs, tickets, Offers or bindings.
+
+One 24Q WorkBinding table stores native class, full serial, slot, flags and a
+Tick. Exact P/Q/E direct indices are reciprocal; Notify indices allocate lazily.
+Native identity is authenticated before LeaseAt, while a Grant is authenticated
+through Owns/Index before resolving its native work. Links are removed in the
+same single-owner settlement when Bank retires its lease, before slot reuse.
+No complete opaque lease is retained per work in addition to the ledger.
+
+Offer/NotifyOffer are call-scoped private associations, not SendIntent or
+transport permission. Repeated reads do not reserve again or copy wire storage.
+NotifyOffer embeds an opaque Offer; replacing that value cannot pass the native
+Notify lease/class/generation pairing checks. No constructor accepts arbitrary
+raw, endpoint, index, fingerprint or rate lease. The M2.6 binder must still
+acquire the authentic association privately, preserve exact immutable wire and
+endpoint, enforce NR-02/ClaimOnce and the single external copy per shared Q.
+
+Started and Closure are injected attestations, never simulated syscalls. A
+Returned fact alone does not close future attempt authority. Uncertain without
+Started/fence retains escrow, its binding and the native parent. Response
+witness accounting remains pinned until reconciliation; Notify unfinished/pin
+counts include that quarantine. NotSent cannot refund Rp/Rb after Started.
+Coherent duplicates do not spend/refund twice; resident contradictions latch
+R-01 before a new grant. Expiry/cancel/fault cannot free borrowed storage.
+
+Rate hooks add no sweep/cursor and operate on at most three buckets. K32 and the
+legacy quiescent visit bound remain; they are not latency guarantees. Wake can
+include lazy Search token availability only for a Reserved work that can still
+wait before expiry. Q/escrow blocked externally requires an external fact, not
+polling. ResponseWork stays conservative: drain Runnable at fixed Tick and do
+not busy-loop NextDelivery. Empty owners have no credit-refill polling timer.
+
+Resources preserves CapacityCharge C.2 and separates rate envelope/usage. The
+maximum M2.4 delta is 211720 resident bytes and 8192 scratch bytes; cumulative
+40192552/45694976 resident and 5066752/8388608 runtime scratch. Allowances are
+controlled-data bounds, not heap/RSS measurements. Startup is separate.
+Private Wake accounting primitives cover sequence admission and individual
+102-byte sends; scheduling, spacing and cooldown remain M2.5. Effective global
+Q, operational lease registry, ClaimOnce and final transport gates remain
+M2.6/M3. M2.4 completion is subject to independent review.
+
+### M2.4 remediation: bridge certificates and first fence
+
+The direct int32 indices distinguish NeverReserved (-1), Live (>=0), and
+Retired (-2). A negative value alone proves nothing: the current native
+owner/serial/slot and its certificate must agree. While occupied, Search and
+Notify reuse their otherwise inactive freelist word as the certificate; empty
+slots use that word only for the freelist. A Response ticket uses its former
+tail padding. There is no extra table, backing, serial or resident handle.
+
+The first mismatch latches fault and rejects the operation before financial or
+native ownership mutation. After fault, reconciliation can use the current
+native identity, independent certificate, exact WorkBinding and LeaseAt; it
+never restores the missing forward link to Live. Proven retirement marks both
+sides Retired and clears the binding atomically. Authoritative recycle resets
+the direct index before the native slot becomes free. If the certificate or
+binding is also invalid, resources remain protected; no arbitrary reconstruction
+or new authority is allowed. Fault is irreversible throughout reconciliation.
+
+WorkBinding.stamp holds handoff time until a fact arrives, the FIRST fence
+while Started is unknown, then the immutable actual attempt time after its
+consistency has been checked. Later fences never slide the first limit.
+Actual attempts after that fence fault before settlement/Active; earlier
+attempts observed late remain valid. Equal Tick alone cannot establish real
+ordering, so equality is allowed unless another fact (such as NotSent)
+contradicts the attempt. Deadline exclusivity and dispatch bounds still apply.
+
+Search/Notify retain their native dispatch time. A Response stores its commit
+Tick losslessly in two uint32 words in the first two cells of the fixed
+16-witness array, using existing padding regardless of witness count. These
+words are ticket metadata, independent of witness masks, costs and release;
+they survive until the whole ticket is cleared. Witness32 and ticket688 remain
+unchanged. No timestamp or serial domain is shortened and no unsafe is used.
+All statements concern the pure model; ClaimOnce and truthful transport facts
+remain M2.6/M3 obligations, with no operational send permission added here.

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	r "github.com/dcerbino-golib/cerbix-relay/internal/ratelimit"
 	"math"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
@@ -108,10 +109,18 @@ func (e Engine) AdmitSearch(now Tick, meta policy.Metadata, raw []byte) (Admissi
 	if s.fault {
 		return Admission{}, fail(Lifecycle)
 	}
+	scope, err := s.ratePre(meta, len(raw))
+	if err != nil {
+		return Admission{}, err
+	}
 	if int64(now) > math.MaxInt64-int64(s.params.PendingTTL) {
 		return Admission{}, fail(Overflow)
 	}
 	groups, proofs, err := s.prepare(meta, raw)
+	if err != nil {
+		return Admission{}, err
+	}
+	clientRef, err := s.rateSemantic(scope, r.SearchAdmission, 1)
 	if err != nil {
 		return Admission{}, err
 	}
@@ -170,6 +179,11 @@ func (e Engine) AdmitSearch(now Tick, meta policy.Metadata, raw []byte) (Admissi
 	if !ok || newBytes > maxWire-s.wireBytes {
 		return Admission{}, fail(Full)
 	}
+	if s.rates != nil {
+		if err = s.rates.bank.PinSubscriberAt(clientRef, int(s.freeSub)); err != nil {
+			return Admission{}, s.rateError(err)
+		}
+	}
 	// Commit: no callbacks, parsers or fallible operations beyond this point.
 	si := s.freeSub
 	s.freeSub = s.subs[si].free
@@ -186,7 +200,7 @@ func (e Engine) AdmitSearch(now Tick, meta policy.Metadata, raw []byte) (Admissi
 			s.next++
 			wire := make([]byte, len(g.wire))
 			copy(wire, g.wire)
-			s.phys[pi] = physical{id: s.next, order: s.next, endpoint: g.endpoint, wire: wire, deadline: end, head: -1, state: Reserved, credit: true}
+			s.phys[pi] = physical{free: rateNever, id: s.next, order: s.next, endpoint: g.endpoint, wire: wire, deadline: end, head: -1, state: Reserved, credit: true}
 			s.physUsed++
 			s.work++
 			s.queued++

@@ -63,3 +63,14 @@ SSDP enabled/entries/window configuration. Zero Plan fails closed. It adds no
 schema keys, runtime readiness, reservations or send authority; the same Plan's
 CorrelationParameters supplies the remaining limits. NOTIFY egress is evaluated,
 prepared and composed normally before service derives a private dedup key.
+
+## Rate classification
+
+RateParameters is a scalar snapshot of the same immutable Plan, never a grant.
+ClassifyRateIngress reuses the existing metadata validator without SSDP parsing.
+IngressScope is opaque and rejects foreign/zero Plans, disabled protocols,
+unknown devices and invalid D2 assertions. It does not replace semantic policy.
+The pre-global role is supplied by the future attested transport binding, not
+by a parsed start-line. Client identity is IPv4 without its source UDP port.
+Source ports still undergo the unchanged D2 nonzero check. No schema or
+metadata authorization rule is changed by this accounting classification.

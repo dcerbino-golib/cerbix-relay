@@ -31,7 +31,7 @@ func TestResourceFormulasAndLayouts(t *testing.T) {
 			}
 		}
 	}
-	if unsafe.Sizeof(pending{}) != 344 || unsafe.Sizeof(responseState{}) != 344 || unsafe.Sizeof(subscriber{}) != 112 || unsafe.Sizeof(physical{}) != 200 || unsafe.Sizeof(membership{}) != 48 || unsafe.Sizeof(responseBatch{}) != 144 || unsafe.Sizeof(responseAssociation{})+unsafe.Sizeof(holdLink{}) != 64 || unsafe.Sizeof(responseEndpoint{}) != 48 || unsafe.Sizeof(delivery{}) != 688 {
+	if unsafe.Sizeof(pending{}) != 352 || unsafe.Sizeof(responseState{}) != 344 || unsafe.Sizeof(subscriber{}) != 112 || unsafe.Sizeof(physical{}) != 200 || unsafe.Sizeof(membership{}) != 48 || unsafe.Sizeof(responseBatch{}) != 144 || unsafe.Sizeof(responseAssociation{})+unsafe.Sizeof(holdLink{}) != 64 || unsafe.Sizeof(responseEndpoint{}) != 48 || unsafe.Sizeof(delivery{}) != 688 {
 		t.Fatal("accounted layout changed")
 	}
 	if unsafe.Sizeof(SearchAttempt{})+unsafe.Sizeof([]byte{}) != 48 || unsafe.Sizeof(DeliveryCandidate{})+unsafe.Sizeof([]byte{}) != 48 {
@@ -53,7 +53,7 @@ func TestResourceFormulasAndLayouts(t *testing.T) {
 func TestResourceUsageAndEmptyWake(t *testing.T) {
 	c, _, e := fixture(t, 1, 8, 8, 2)
 	initial, _ := e.Resources()
-	if initial.Usage.AllocatedSlabs != initial.Capacity.PendingSlabs+16 || initial.Usage.WorkCredits != 0 {
+	if initial.Usage.AllocatedSlabs != initial.Capacity.PendingSlabs+16+8 || initial.Usage.WorkCredits != 0 {
 		t.Fatal(initial)
 	}
 	legacy := e.Statistics().CapacityCharge
@@ -188,5 +188,22 @@ func TestRuntimeScratchDimensionalPremises(t *testing.T) {
 	want := (64+8+4)*49152 + 3*131072 + (64+8+8)*8192 + 262144 + 8192
 	if want+4096 != RuntimeScratchUpper || want >= RuntimeScratchAllowance {
 		t.Fatal("runtime scratch proof", want)
+	}
+}
+
+func TestRateResourceEnvelopes(t *testing.T) {
+	v, err := rateCapacity(1024, 64, 128, 4096)
+	if err != nil || v.ClientDevice != 156672 || v.Globals != 264 || v.LedgerBinding != 16384 || v.SubscriberPins != 16384 || v.Indices != 20992 || v.Root != 1024 || v.Total != 211720 {
+		t.Fatal(v, err)
+	}
+	for _, x := range []int{-1, math.MaxInt} {
+		if _, err = rateCapacity(x, 64, 128, 4096); err == nil {
+			t.Fatal("overflow")
+		}
+	}
+	_, e := accounted(t)
+	u, err := e.Resources()
+	if err != nil || u.Usage.Rate.Leases != 0 || u.Usage.RetainedUpper > u.Capacity.ScopedResident || u.Capacity.ScratchUpper != 5066752 {
+		t.Fatal(u, err)
 	}
 }

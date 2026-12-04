@@ -1,6 +1,9 @@
 package service
 
-import "github.com/dcerbino-golib/cerbix-relay/internal/policy"
+import (
+	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
+	r "github.com/dcerbino-golib/cerbix-relay/internal/ratelimit"
+)
 
 // These controlled byte sizes are checked against the actual Go layouts by
 // tests. They exclude allocator rounding, stacks, garbage, runtime and RSS.
@@ -17,6 +20,7 @@ const (
 // InternalWire is ONE Q bank shared by Search and Response. ResponseSlabs also
 // includes the separately allocated bounded proof backings, once per origin.
 type CapacityBreakdown struct {
+	Rate                                               RateCapacity
 	PendingSlabs, ResponseSlabs, Plan                  int
 	NotifySlabs, NotifyRegistry                        int
 	SearchOrigins, ResponseOrigins, ResponseRaw        int
@@ -30,6 +34,7 @@ type CapacityBreakdown struct {
 // a heap measurement. External copies are unknown to this pure owner and are
 // deliberately reported only as capacity in CapacityBreakdown.
 type ResourceUsage struct {
+	Rate                                             r.Usage
 	AllocatedSlabs, ResponseProofBacking             int
 	SearchWire, ResponseWire, ResponseRaw            int
 	Subscribers, Physicals, Memberships, WorkCredits int
@@ -135,6 +140,17 @@ func (e Engine) Resources() (ResourceAccounting, error) {
 	if err != nil {
 		return ResourceAccounting{}, err
 	}
+	if s.rates != nil {
+		c.Rate, err = rateCapacity(s.params.PendingTotal, s.params.Devices, s.params.SSDPQueue, dp.Entries)
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		c.ScopedResident, err = byteTerms([2]int{1, c.ScopedResident}, [2]int{1, c.Rate.Total})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		c.ScratchUpper += 8192
+	}
 	u := ResourceUsage{AllocatedSlabs: c.PendingSlabs, SearchWire: s.wireBytes, Subscribers: s.subsUsed, Physicals: s.physUsed, Memberships: s.edgesUsed, WorkCredits: s.work}
 	if r := s.responses; r != nil {
 		// Only proof backings of occupied batches exist; all other Response
@@ -165,10 +181,50 @@ func (e Engine) Resources() (ResourceAccounting, error) {
 	if err != nil {
 		return ResourceAccounting{}, err
 	}
+	rateAllocated := 8 // nil or non-nil rate pointer in the actual Engine root
+	if s.rates != nil {
+		rateAllocated, err = byteTerms([2]int{1, 632}, [2]int{s.params.PendingTotal + s.params.Devices, 144}, [2]int{11, 24}, [2]int{s.params.SSDPQueue, 128}, [2]int{s.params.PendingTotal, 16}, [2]int{cap(s.rates.searches) + cap(s.rates.deliveries) + cap(s.rates.notifies), 4})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		u.Rate, err = s.rates.bank.Usage(r.Tick(s.now))
+		if err != nil {
+			return ResourceAccounting{}, s.rateError(err)
+		}
+	}
+	u.AllocatedSlabs, err = byteTerms([2]int{1, u.AllocatedSlabs}, [2]int{1, rateAllocated})
+	if err != nil {
+		return ResourceAccounting{}, err
+	}
 	u.Notify = e.NotifyStatistics()
 	u.RetainedUpper, err = byteTerms([2]int{1, u.AllocatedSlabs}, [2]int{1, u.ResponseProofBacking}, [2]int{1, c.Plan}, [2]int{u.Subscribers, originAllowance}, [2]int{u.ResponseOrigins, originAllowance}, [2]int{1, u.ResponseRaw}, [2]int{1, u.SearchWire}, [2]int{1, u.ResponseWire})
 	if err != nil {
 		return ResourceAccounting{}, err
 	}
 	return ResourceAccounting{c, u}, nil
+}
+
+// RateCapacity is an envelope, not heap/RSS or another operational credit pool.
+type RateCapacity struct{ ClientDevice, Globals, LedgerBinding, SubscriberPins, Indices, Root, Total int }
+
+func rateCapacity(p, d, q, e int) (RateCapacity, error) {
+	var v RateCapacity
+	var err error
+	fields := []struct {
+		dst   *int
+		terms [][2]int
+	}{
+		{&v.ClientDevice, [][2]int{{p, 144}, {d, 144}}}, {&v.Globals, [][2]int{{11, 24}}}, {&v.LedgerBinding, [][2]int{{q, 128}}},
+		{&v.SubscriberPins, [][2]int{{p, 16}}}, {&v.Indices, [][2]int{{p, 4}, {q, 4}, {e, 4}}}, {&v.Root, [][2]int{{1, 1024}}}}
+	for _, f := range fields {
+		*f.dst, err = byteTerms(f.terms...)
+		if err != nil {
+			return RateCapacity{}, err
+		}
+	}
+	v.Total, err = byteTerms([2]int{1, v.ClientDevice}, [2]int{1, v.Globals}, [2]int{1, v.LedgerBinding}, [2]int{1, v.SubscriberPins}, [2]int{1, v.Indices}, [2]int{1, v.Root})
+	if err != nil {
+		return RateCapacity{}, err
+	}
+	return v, nil
 }

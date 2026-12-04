@@ -99,6 +99,7 @@ type membership struct {
 }
 
 type pending struct {
+	rates                         *rateState
 	notify                        *notifyState
 	notifyTurn, legacyTurn        bool
 	responses                     *responseState

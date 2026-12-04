@@ -1,6 +1,7 @@
 package service
 
 import (
+	ratelimit "github.com/dcerbino-golib/cerbix-relay/internal/ratelimit"
 	"math"
 	"math/bits"
 
@@ -21,6 +22,9 @@ type deliveryWitness struct {
 	cost        responseCost
 	mask        uint8
 	released    bool
+	// Two fixed words in the first two witnesses hold the native dispatch Tick.
+	// These use existing padding, independently of witness count/mask/release.
+	dispatchWord uint32
 }
 type deliveryState uint8
 
@@ -42,6 +46,17 @@ type delivery struct {
 	count, released      uint8
 	state                deliveryState
 	disposition          DeliveryDisposition
+	rateCookie           int32
+}
+
+// The fixed witness array always has16 cells, even for one witness. Encoding
+// the Tick in two padding words is lossless over the full nonnegative Tick domain.
+func (d *delivery) setDispatchTick(t Tick) {
+	d.witnesses[0].dispatchWord = uint32(uint64(t))
+	d.witnesses[1].dispatchWord = uint32(uint64(t) >> 32)
+}
+func (d *delivery) dispatchTick() Tick {
+	return Tick(uint64(d.witnesses[0].dispatchWord) | uint64(d.witnesses[1].dispatchWord)<<32)
 }
 
 // DeliveryCandidate is a finite reservation and static preparation, not a
@@ -308,6 +323,28 @@ func (e Engine) NextDelivery(now Tick, available policy.Cost) (DeliveryCandidate
 		closeDecision()
 		return DeliveryCandidate{}, fail(Overflow)
 	}
+	if s.rates != nil {
+		var first int32 = -1
+		for j := 0; j < count; j++ {
+			w := ws[j]
+			si := int32(int(w.association) % len(s.subs))
+			sub, er := s.subRef(SubscriberID{key{s, w.sub, si}})
+			if er != nil || sub == nil || !s.liveSub(si) || sub.client != ep.address || !s.associationValid(b, &r.associations[w.association], int(si)) {
+				return DeliveryCandidate{}, s.rateFault()
+			}
+			if first < 0 {
+				first = si
+			}
+		}
+		client, er := s.rates.bank.ClientForSubscriberAt(int(first))
+		if er != nil {
+			return DeliveryCandidate{}, s.rateFault()
+		}
+		if _, er = s.rateReserve(uint8(ratelimit.ResponseOutput), int32(ti), s.next+1, ratelimit.Output{Kind: ratelimit.ResponseOutput, Client: client, Device: int(b.deviceIndex)}, end); er != nil {
+			closeDecision()
+			return DeliveryCandidate{}, er
+		}
+	}
 	// Atomic reservation: all logical tests and physical restriction succeeded.
 	wire := dg.Payload()
 	owned := make([]byte, len(wire))
@@ -315,7 +352,10 @@ func (e Engine) NextDelivery(now Tick, available policy.Cost) (DeliveryCandidate
 	endpoint := dg.Endpoint()
 	endpoint.Destination = ep.address
 	s.next++
-	d := delivery{id: s.next, endpoint: endpoint, wire: owned, cost: cost, end: end, batch: int32(bi), endpointIndex: int32(ei), count: uint8(count), state: deliveryReserved, witnesses: ws}
+	d := delivery{id: s.next, endpoint: endpoint, wire: owned, cost: cost, end: end, batch: int32(bi), endpointIndex: int32(ei), count: uint8(count), state: deliveryReserved, witnesses: ws, rateCookie: rateNever}
+	if s.rates != nil {
+		d.rateCookie = *s.rateIndex(uint8(ratelimit.ResponseOutput), int32(ti))
+	}
 	for i := 0; i < count; i++ {
 		w := &d.witnesses[i]
 		si := int(w.association) % len(s.subs)
@@ -352,6 +392,10 @@ func (e Engine) CommitDelivery(now Tick, c DeliveryCandidate) error {
 		}
 		return fail(Transition)
 	}
+	if err = s.rateApply(uint8(ratelimit.ResponseOutput), c.key.slot, d.id, ratelimit.Handoff); err != nil {
+		return err
+	}
+	d.setDispatchTick(now)
 	d.state = deliveryCommitted
 	s.responses.borrowed++
 	s.dirty()
@@ -428,6 +472,31 @@ func (e Engine) ResolveDelivery(now Tick, c DeliveryCandidate, disposition Deliv
 	}
 	if disposition != DeliveryNotSent && d.state != deliveryCommitted {
 		return fail(Transition)
+	}
+	if d.disposition != 0 && d.disposition != disposition {
+		return s.rateFault()
+	}
+	if s.rates != nil {
+		f := ratelimit.Returned
+		switch disposition {
+		case DeliveryNotSent:
+			if d.state == deliveryCommitted {
+				f |= ratelimit.NotSent
+			} else {
+				f = ratelimit.RevokedBeforeHandoff
+			}
+		case DeliveryAttempted:
+			f |= ratelimit.Spent
+		case DeliveryUncertain:
+			f |= ratelimit.Uncertain
+		}
+		if err = s.rateApply(uint8(ratelimit.ResponseOutput), c.key.slot, d.id, f); err != nil {
+			return err
+		}
+		if s.ratePending(uint8(ratelimit.ResponseOutput), c.key.slot) {
+			d.disposition = disposition
+			return nil
+		}
 	}
 	for i := 0; i < int(d.count); i++ {
 		s.releaseWitness(d, &d.witnesses[i], disposition != DeliveryNotSent)

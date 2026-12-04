@@ -1,5 +1,7 @@
 package service
 
+import ratelimit "github.com/dcerbino-golib/cerbix-relay/internal/ratelimit"
+
 const CleanupQuantum = 32
 
 // Progress distinguishes runnable cleanup (call Advance again without waiting)
@@ -66,6 +68,17 @@ func (s *pending) cleanupOne() {
 			r.state = Cancelled
 		}
 		if r.count == 0 && r.responseRefs == 0 {
+			if s.rates != nil {
+				current, err := s.subRef(SubscriberID{key{s, r.id, int32(i)}})
+				if err != nil || current != r {
+					s.rateFault()
+					return
+				}
+				if err = s.rates.bank.UnpinSubscriberAt(i); err != nil {
+					s.rateFault()
+					return
+				}
+			}
 			s.subs[i] = subscriber{free: s.freeSub}
 			s.freeSub = int32(i)
 			s.subsUsed--
@@ -88,8 +101,11 @@ func (s *pending) cleanupOne() {
 		if wasReserved && r.state != Reserved {
 			s.queued--
 		}
-		s.releaseWork(r)
+		s.releaseWork(int32(i), r)
 		if terminal(r.state) && r.count == 0 && !r.credit && !r.borrowed && (r.attempt == 0 || r.hasOutcome) {
+			if !s.rateRecycle(uint8(ratelimit.SearchOutput), int32(i)) {
+				return
+			}
 			s.phys[i] = physical{free: s.freePhys}
 			s.freePhys = int32(i)
 			s.physUsed--
@@ -158,7 +174,7 @@ func (s *pending) progress(steps int) Progress {
 	if s.notify != nil {
 		nr, nb = s.notify.sweep > 0, s.notify.pins > 0
 	}
-	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr || nr, BlockedTX: s.tx > 0 || s.unresolved > 0 || rb || nb, AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready}
+	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr || nr, BlockedTX: (s.rates != nil && s.rates.blocked > 0) || s.tx > 0 || s.unresolved > 0 || rb || nb, AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready}
 }
 
 // WakeView is a read-only scheduling snapshot at the last observed Tick. A
@@ -197,6 +213,12 @@ func (e Engine) Wake() (WakeView, error) {
 			r := &s.phys[i]
 			if r.id != 0 && !terminal(r.state) {
 				include(r.deadline)
+				if s.rates != nil && r.state == Reserved {
+					a, err := s.rates.bank.Availability(ratelimit.Tick(s.now), ratelimit.Output{Kind: ratelimit.SearchOutput})
+					if err == nil && a.Status == ratelimit.TemporaryUnavailable && a.HasAt && Tick(a.At) < r.deadline {
+						include(Tick(a.At))
+					}
+				}
 			}
 		}
 		if s.responses != nil {

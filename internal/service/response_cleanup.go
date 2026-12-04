@@ -1,6 +1,9 @@
 package service
 
-import "math"
+import (
+	ratelimit "github.com/dcerbino-golib/cerbix-relay/internal/ratelimit"
+	"math"
+)
 
 func (s *pending) dropPending(bi int, a *responseAssociation) {
 	if !a.pending {
@@ -109,6 +112,9 @@ func (s *pending) cleanResponseOne() {
 			d.state = deliveryReleasing
 		}
 		if d.state == deliveryReleasing {
+			if err := s.ratePreflightRevoke(uint8(ratelimit.ResponseOutput), int32(ti), d.id); err != nil {
+				return
+			}
 			s.releaseWitness(d, w, false)
 		}
 	case 4:
@@ -117,8 +123,14 @@ func (s *pending) cleanResponseOne() {
 			return
 		}
 		if d.state == deliveryReleasing && d.released == d.count {
+			if err := s.rateApply(uint8(ratelimit.ResponseOutput), int32(i), d.id, ratelimit.RevokedBeforeHandoff); err != nil {
+				return
+			}
 			s.finishDelivery(d, DeliveryNotSent)
 		} else if d.state == deliveryDone {
+			if !s.rateRecycle(uint8(ratelimit.ResponseOutput), int32(i)) {
+				return
+			}
 			*d = delivery{}
 		}
 	}

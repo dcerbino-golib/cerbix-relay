@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	ratelimit "github.com/dcerbino-golib/cerbix-relay/internal/ratelimit"
 	"math"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
@@ -39,6 +40,7 @@ const (
 const (
 	notifyBorrowed uint16 = 1 << iota
 	notifyAttemptKnown
+	notifyRateHeld
 )
 
 type notifyState struct {
@@ -157,7 +159,7 @@ func (s *pending) notifyPrepare(meta policy.Metadata, raw []byte) (notifyKey, []
 }
 
 func (r *notifyRecord) pinned() bool {
-	return (r.phase == notifyDispatched || r.phase == notifySettled) && (r.outcome == 0 || r.flags&notifyBorrowed != 0)
+	return (r.phase == notifyDispatched || r.phase == notifySettled) && (r.outcome == 0 || r.flags&(notifyBorrowed|notifyRateHeld) != 0)
 }
 func (r *notifyRecord) history(now Tick, fault bool) bool {
 	return !fault && r.serial != 0 && r.outcome == Accepted && now < r.historyEnd
@@ -184,6 +186,10 @@ func (e Engine) ReserveNotify(now Tick, meta policy.Metadata, raw []byte) (Notif
 	if s.fault {
 		return NotifyReservation{}, fail(Lifecycle)
 	}
+	scope, err := s.ratePre(meta, len(raw))
+	if err != nil {
+		return NotifyReservation{}, err
+	}
 	p, err := s.plan.DedupParameters()
 	if err != nil || !p.SSDPEnabled {
 		return NotifyReservation{}, fail(Denied)
@@ -193,6 +199,9 @@ func (e Engine) ReserveNotify(now Tick, meta policy.Metadata, raw []byte) (Notif
 	}
 	k, wire, ep, err := s.notifyPrepare(meta, raw)
 	if err != nil {
+		return NotifyReservation{}, err
+	}
+	if _, err = s.rateSemantic(scope, ratelimit.NotifyAdmission, 1); err != nil {
 		return NotifyReservation{}, err
 	}
 	n := s.notify
@@ -216,12 +225,26 @@ func (e Engine) ReserveNotify(now Tick, meta policy.Metadata, raw []byte) (Notif
 	if n.next == math.MaxUint64 {
 		return NotifyReservation{}, fail(Overflow)
 	}
+	if s.rates != nil && s.rates.notifies == nil {
+		s.rates.notifies = direct(p.Entries)
+	}
+	grant, reserveErr := s.rateReserve(uint8(ratelimit.NotifyOutput), n.free, n.next+1, ratelimit.Output{Kind: ratelimit.NotifyOutput, Device: int(k.device)}, now+n.window)
+	if reserveErr != nil {
+		return NotifyReservation{}, reserveErr
+	}
+	cookie := rateNever
+	if s.rates != nil {
+		cookie = int32(s.rates.bank.Index(grant.lease))
+	}
 	slot := n.free
 	n.free = n.records[slot].free
 	n.next++
 	bucket := k.bucket(len(n.buckets))
 	next := n.buckets[bucket]
-	n.records[slot] = notifyRecord{key: k, serial: n.next, reservedAt: now, reserveEnd: now + n.window, prev: -1, next: next, free: -1, phase: notifyReserved}
+	n.records[slot] = notifyRecord{key: k, serial: n.next, reservedAt: now, reserveEnd: now + n.window, prev: -1, next: next, free: cookie, phase: notifyReserved}
+	if s.rates != nil {
+		n.records[slot].flags |= notifyRateHeld
+	}
 	if next >= 0 {
 		n.records[next].prev = slot
 	}
@@ -283,12 +306,21 @@ func (e Engine) DispatchNotify(now Tick, id NotifyLease) error {
 		return fail(Transition)
 	}
 	if now >= r.reserveEnd || s.notify.hit(r.key, now, s.fault) {
+		if err = s.ratePreflightRevoke(uint8(ratelimit.NotifyOutput), id.slot, r.serial); err != nil {
+			return err
+		}
 		r.phase = notifyTerminal
 		s.notify.changed(r, true, false)
+		if err = s.rateApply(uint8(ratelimit.NotifyOutput), id.slot, r.serial, ratelimit.RevokedBeforeHandoff); err != nil {
+			return err
+		}
 		if now >= r.reserveEnd {
 			return fail(ExpiredTime)
 		}
 		return fail(Denied)
+	}
+	if err = s.rateApply(uint8(ratelimit.NotifyOutput), id.slot, r.serial, ratelimit.Handoff); err != nil {
+		return err
 	}
 	r.phase = notifyDispatched
 	r.dispatchAt = now
@@ -297,7 +329,7 @@ func (e Engine) DispatchNotify(now Tick, id NotifyLease) error {
 	return nil
 }
 
-func (s *pending) notifyOutcome(r *notifyRecord, o SendOutcome) error {
+func (s *pending) notifyOutcome(slot int32, r *notifyRecord, o SendOutcome) error {
 	if r.phase != notifyDispatched && r.phase != notifySettled {
 		return fail(Transition)
 	}
@@ -310,9 +342,15 @@ func (s *pending) notifyOutcome(r *notifyRecord, o SendOutcome) error {
 		if r.outcome == o.Kind && known == o.AttemptKnown && r.attemptAt == o.AttemptAt {
 			return nil
 		}
+		if s.rates != nil && r.outcome == NotSent && o.AttemptKnown {
+			return s.rateAttemptContradiction(uint8(ratelimit.NotifyOutput), slot, r.serial)
+		}
 		s.fault = true
 		s.dirty()
 		return fail(Lifecycle)
+	}
+	if err := s.rateOutcome(uint8(ratelimit.NotifyOutput), slot, r.serial, o); err != nil {
+		return err
 	}
 	open, pin := r.unfinished(), r.pinned()
 	r.outcome = o.Kind
@@ -345,7 +383,7 @@ func (e Engine) ObserveNotifyOutcome(now Tick, id NotifyLease, o SendOutcome) er
 	if err != nil || r == nil {
 		return err
 	}
-	return s.notifyOutcome(r, o)
+	return s.notifyOutcome(id.slot, r, o)
 }
 
 func (e Engine) ReturnNotifyTX(now Tick, id NotifyLease) error {
@@ -361,6 +399,9 @@ func (e Engine) ReturnNotifyTX(now Tick, id NotifyLease) error {
 		return fail(Transition)
 	}
 	if r.flags&notifyBorrowed != 0 {
+		if err = s.rateApply(uint8(ratelimit.NotifyOutput), id.slot, r.serial, ratelimit.Returned); err != nil {
+			return err
+		}
 		open, pin := r.unfinished(), r.pinned()
 		r.flags &^= notifyBorrowed
 		s.notify.changed(r, open, pin)
@@ -380,8 +421,14 @@ func (e Engine) CancelNotify(now Tick, id NotifyLease) error {
 		return err
 	}
 	if r.phase == notifyReserved {
+		if err = s.ratePreflightRevoke(uint8(ratelimit.NotifyOutput), id.slot, r.serial); err != nil {
+			return err
+		}
 		r.phase = notifyTerminal
 		s.notify.changed(r, true, false)
+		if err = s.rateApply(uint8(ratelimit.NotifyOutput), id.slot, r.serial, ratelimit.RevokedBeforeHandoff); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -398,15 +445,28 @@ func (e Engine) TeardownNotify(now Tick, id NotifyLease) error {
 		return err
 	}
 	if r.phase == notifyReserved {
+		if err = s.ratePreflightRevoke(uint8(ratelimit.NotifyOutput), id.slot, r.serial); err != nil {
+			return err
+		}
 		r.phase = notifyTerminal
 		s.notify.changed(r, true, false)
+		if err = s.rateApply(uint8(ratelimit.NotifyOutput), id.slot, r.serial, ratelimit.RevokedBeforeHandoff); err != nil {
+			return err
+		}
 		return nil
 	}
 	if r.phase == notifyTerminal {
 		return nil
 	}
+	var facts ratelimit.Fact = ratelimit.NoFutureAttempt | ratelimit.Returned
 	if r.outcome == 0 {
-		if err := s.notifyOutcome(r, SendOutcome{Kind: Indeterminate}); err != nil {
+		facts |= ratelimit.Uncertain
+	}
+	if err = s.rateApply(uint8(ratelimit.NotifyOutput), id.slot, r.serial, facts); err != nil {
+		return err
+	}
+	if r.outcome == 0 {
+		if err := s.notifyOutcome(id.slot, r, SendOutcome{Kind: Indeterminate}); err != nil {
 			return err
 		}
 	}
@@ -427,10 +487,18 @@ func (s *pending) notifyStep() {
 	r := &n.records[i]
 	if r.serial != 0 {
 		if r.phase == notifyReserved && (s.fault || s.now >= r.reserveEnd) {
+			if err := s.ratePreflightRevoke(uint8(ratelimit.NotifyOutput), int32(i), r.serial); err != nil {
+				return
+			}
 			r.phase = notifyTerminal
 			n.open--
 		}
-		if !r.unfinished() && !r.history(s.now, s.fault) {
+		if r.phase == notifyTerminal && s.ratePending(uint8(ratelimit.NotifyOutput), int32(i)) {
+			if err := s.rateApply(uint8(ratelimit.NotifyOutput), int32(i), r.serial, ratelimit.RevokedBeforeHandoff); err != nil {
+				return
+			}
+		}
+		if !s.ratePending(uint8(ratelimit.NotifyOutput), int32(i)) && !r.unfinished() && !r.history(s.now, s.fault) {
 			if r.prev >= 0 {
 				n.records[r.prev].next = r.next
 			} else {
@@ -438,6 +506,9 @@ func (s *pending) notifyStep() {
 			}
 			if r.next >= 0 {
 				n.records[r.next].prev = r.prev
+			}
+			if !s.rateRecycle(uint8(ratelimit.NotifyOutput), int32(i)) {
+				return
 			}
 			*r = notifyRecord{free: n.free}
 			n.free = int32(i)

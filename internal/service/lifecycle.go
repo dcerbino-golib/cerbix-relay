@@ -1,6 +1,7 @@
 package service
 
 import (
+	r "github.com/dcerbino-golib/cerbix-relay/internal/ratelimit"
 	"math"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
@@ -126,6 +127,17 @@ func (e Engine) SealSearch(now Tick, id PhysicalID) (SearchAttempt, error) {
 		s.dirty()
 		return SearchAttempt{}, fail(ExpiredTime)
 	}
+	g, err := s.rateReserve(uint8(r.SearchOutput), id.key.slot, s.next+1, r.Output{Kind: r.SearchOutput}, deadline)
+	if err != nil {
+		return SearchAttempt{}, err
+	}
+	if s.rates != nil {
+		i := s.rates.bank.Index(g.lease)
+		p.free = int32(i)
+		if err = s.rateApplyIndex(g.lease, i, r.Handoff); err != nil {
+			return SearchAttempt{}, err
+		}
+	}
 	s.next++
 	p.attempt, p.dispatchSeq, p.dispatch = s.next, s.seq, now
 	p.deadline = deadline // fixed ack deadline = max expiry at seal
@@ -158,9 +170,15 @@ func (s *pending) outcome(slot int32, p *physical, now Tick, o SendOutcome) erro
 		if p.outcome == o {
 			return nil
 		}
+		if s.rates != nil && p.outcome.Kind == NotSent && o.AttemptKnown {
+			return s.rateAttemptContradiction(uint8(r.SearchOutput), slot, p.attempt)
+		}
 		s.fault = true
 		s.dirty()
 		return fail(Lifecycle)
+	}
+	if err := s.rateOutcome(uint8(r.SearchOutput), slot, p.attempt, o); err != nil {
+		return err
 	}
 	p.state = s.effective(p)
 	p.hasOutcome, p.outcome = true, o
@@ -177,11 +195,14 @@ func (s *pending) outcome(slot int32, p *physical, now Tick, o SendOutcome) erro
 		}
 	}
 	s.responsePhysicalChanged(slot, p.id)
-	s.releaseWork(p)
+	s.releaseWork(slot, p)
 	return nil
 }
 
-func (s *pending) releaseWork(p *physical) {
+func (s *pending) releaseWork(slot int32, p *physical) {
+	if s.ratePending(uint8(r.SearchOutput), slot) {
+		return
+	}
 	if p.credit && !p.borrowed && (p.hasOutcome || (p.attempt == 0 && terminal(p.state))) {
 		p.credit = false
 		s.work--
@@ -216,11 +237,14 @@ func (e Engine) ReturnTX(now Tick, id AttemptID) error {
 		return err
 	}
 	if p.borrowed {
+		if err = s.rateApply(uint8(r.SearchOutput), id.key.slot, p.attempt, r.Returned); err != nil {
+			return err
+		}
 		p.borrowed = false
 		s.tx--
 		s.dirty()
 	}
-	s.releaseWork(p)
+	s.releaseWork(id.key.slot, p)
 	return nil
 }
 
@@ -235,6 +259,13 @@ func (e Engine) Teardown(now Tick, id AttemptID) error {
 	if err != nil || p == nil {
 		return err
 	}
+	var facts r.Fact = r.Returned | r.NoFutureAttempt
+	if !p.hasOutcome {
+		facts |= r.Uncertain
+	}
+	if err = s.rateApply(uint8(r.SearchOutput), id.key.slot, p.attempt, facts); err != nil {
+		return err
+	}
 	if !p.hasOutcome {
 		if err := s.outcome(id.key.slot, p, now, SendOutcome{Kind: Indeterminate}); err != nil {
 			return err
@@ -245,7 +276,7 @@ func (e Engine) Teardown(now Tick, id AttemptID) error {
 		s.tx--
 		s.dirty()
 	}
-	s.releaseWork(p)
+	s.releaseWork(id.key.slot, p)
 	return nil
 }
 
