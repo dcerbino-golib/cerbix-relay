@@ -371,3 +371,32 @@ func TestCorrelationRetentionPostGC(t *testing.T) {
 		}
 	}
 }
+
+func TestDedupParametersOwned(t *testing.T) {
+	if v, err := (Plan{}).DedupParameters(); err == nil || v != (DedupParameters{}) {
+		t.Fatal("zero Plan")
+	}
+	c := fixture(t)
+	p := compile(t, c)
+	want := DedupParameters{c.SSDP.Enabled, c.Limits.DedupEntries, c.SSDP.DedupWindow}
+	c.SSDP.DedupWindow = 0
+	c.Limits.DedupEntries = 1
+	got, err := p.DedupParameters()
+	if err != nil || got != want {
+		t.Fatal(got, err)
+	}
+	got.Entries = 0
+	again, _ := p.DedupParameters()
+	if again != want {
+		t.Fatal("alias")
+	}
+	inert, err := config.Decode(strings.NewReader(`{"schema_version":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := compile(t, inert)
+	v, err := ip.DedupParameters()
+	if err != nil || v.SSDPEnabled || v.Entries != 4096 {
+		t.Fatal(v, err)
+	}
+}

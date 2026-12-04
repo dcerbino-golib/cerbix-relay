@@ -99,6 +99,8 @@ type membership struct {
 }
 
 type pending struct {
+	notify                        *notifyState
+	notifyTurn, legacyTurn        bool
 	responses                     *responseState
 	plan                          policy.Plan
 	params                        policy.CorrelationParameters
@@ -195,8 +197,13 @@ func (e Engine) begin(now Tick) (*pending, error) {
 	if s.seq == math.MaxUint64 {
 		return nil, fail(Overflow)
 	}
-	if now > s.now && s.hasResidents() {
-		s.dirty()
+	if now > s.now {
+		if s.hasResidents() {
+			s.dirty()
+		}
+		if s.notify != nil && s.notify.used > 0 {
+			s.notify.dirty()
+		}
 	}
 	s.now = now
 	s.seq++

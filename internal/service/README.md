@@ -80,7 +80,10 @@ Lookups by opaque ID are O(1). Read/admission/seal selection scans are finite:
 at most P/W/J configured slots and at most D candidate groups, with byte compares
 bounded by B. Cleanup itself never scans secondary lists inside one step.
 Hold, Response correlation and fanout reservations are implemented below. Final
-operational rate limiting, deduplication and transport remain unimplemented. Controlled resource accounting is described below. Synthetic tests do not establish
+operational rate limiting and transport remain unimplemented. NOTIFY-only pure
+deduplication is described in the M2.3 candidate section below; binding its veto
+to operational dispatch remains M2.6. Controlled resource accounting follows.
+Synthetic tests do not establish
 LG ThinQ/DIAL interoperability or Linux execution.
 
 ## Response correlation and delivery reservations (C.3)
@@ -222,7 +225,8 @@ individual expiry remains authoritative. Correctness requires no M2.6 event barr
 
 ## Controlled resource accounting and wake contract (C.4)
 
-`Resources() (ResourceAccounting, error)` is a bounded, O(1) value snapshot.
+`Resources() (ResourceAccounting, error)` is a bounded value snapshot (now O(E)
+with the M2.3 NOTIFY occupancy scan; the C.4 baseline calculation is O(1)).
 `Capacity` describes configured envelopes, including lazy arrays not allocated
 and the allowed external copies; `Usage` describes occupied counts, retained
 wire/raw bytes, allocated slab capacity and a conservative retained-data upper
@@ -235,7 +239,8 @@ allowance (validated config envelope <=637635 B). Compact origins cost at most
 159 B each, including their owned bounded interface string. Search origins are
 bounded by P, Response origins/raw by R. Internal Search and Response wire share
 ONE Q*B capacity. One external payload copy per Q adds Q*B; descriptors add48Q.
-The maximum scoped controlled resident envelope is39485984 B, below45694976 B.
+The M2.2 baseline scoped resident envelope is39485984 B, below45694976 B;
+the M2.3 delta and cumulative bound are specified below.
 Individual allowances remain independently binding: no global margin can excuse
 an oversized association, endpoint, cursor, proof or ticket. Layout tests guard
 all constants. This excludes allocator rounding, runtime/GC/stack/kernel memory,
@@ -259,7 +264,8 @@ service arrays/helpers G262144 B. A semantic domain's allocation-site sum is
 38196 B; a parsed domain's sum is55296 B. Opaque headers alias snapshot strings.
 At most D candidate domains, M prepared-output domains, four nested semantic
 domains, three parser domains and (D+M+8)B wire bytes can coexist, plus G+B.
-Thus runtime scratch <=(D+M+4)S+3E+(D+M+8)B+G+B=5054464 B <8388608 B.
+Thus M2.2 runtime scratch <=(D+M+4)S+3E+(D+M+8)B+G+B=5054464 B <8388608 B;
+M2.3 adds the fixed allowance described below.
 The wire term conservatively includes all Search groups, prepared output and
 encode/Compose/Payload/final-copy overlap. G covers service arrays, growable
 candidate/issue/group/proof/ID backings and fixed witness/metadata helpers.
@@ -297,3 +303,115 @@ capacity, <=268960 full quantum, excluding waits for external facts and real-tim
 latency. No cursor reset, new scheduling fairness guarantee or TX completion is
 introduced. Idle sweep cost, initial slab allocation and fanout O(E^2) remain
 separate performance backlog, with independent oracle consolidation in M2.7.
+
+## M2.3 candidate: NOTIFY deduplication (pending independent review)
+
+The approved M2.3-B refinement interprets the bounded history requirement in
+functional specification §6 and ADR-0003 as M2.2 work lifecycle identities plus
+NOTIFY history. The normative documents will be aligned at M2.3-D. There is no
+Search/Response WorkGuard bank, cross-ingress temporal suppression, or EchoTx
+view. WoL is independent. Exact local echoes are already rejected by D2; a
+source-rewritten reflection cannot reliably be distinguished from legitimate
+traffic. Actual anti-loop behavior remains an M3/M5 gate, not a local test result.
+
+`ReserveNotify(Tick, Metadata, raw)` is a closed Evaluate→Prepare→Compose boundary.
+It returns one owned payload, Plan-derived endpoint and opaque `NotifyLease`.
+The cache retains no Candidate, IngressRef, PreparedMessage, raw or wire. A
+reservation is an abstract model operation, not operational send permission.
+Caller copies and references must be bounded and released; M2.6 must apply the
+single Q registry and ClaimOnce before any actual transmission. At most one
+external payload copy per shared Q credit is allowed by the future binder.
+
+The 48-byte key contains SHA-256 digest32, recipient IPv4/port, wire length, and
+exact device/protocol/kind/subtype/route/ingress-side/egress-side/version bytes.
+Plan and owner are implicit. Device source UDP port is validated nonzero by D2
+but excluded from identity. The hash is SHA256(ASCII
+`cerbix-relay:ssdp:wire:v1` || u32 big-endian wire length || exact filtered wire).
+No semantic normalization or payload marker is added. Only the digest is
+probabilistic; collision can cause false denial, never authority. Digests are
+not logged. Egress values/order and the existing serializer remain unchanged.
+
+### NOTIFY lifecycle
+
+- Reserve: expiry is reservation Tick plus configured dedup window Δ. Identical
+  operations may coexist before the first Accepted, within the metadata cap.
+- `DispatchNotify`: one-use handoff; requires Tick strictly before expiry and
+  rechecks already confirmed history. It borrows storage abstractly without
+  proving a syscall. Already completed handoffs are not reordered retroactively.
+- `ObserveNotifyOutcome`: uses Search `SendOutcome` causal validation. Only
+  Accepted with known attempt Tick creates history, ending at attempt Tick+Δ.
+  Late outcomes never restart the window at observation time. No sliding TTL.
+- `ReturnNotifyTX`: independent storage return, not an outcome or refund. Pins
+  remain until both outcome and return are known. Expired pinned history is a
+  miss and still occupies storage. FailedSend/Indeterminate/NotSent create no
+  confirmed history. No Accepted is invented for Response DeliveryAttempted.
+- `CancelNotify` cancels a reservation; after handoff it cannot attest NotSent or
+  return, erase a genuine history, or create another dispatch opportunity.
+- `TeardownNotify` attests final return and records Indeterminate if an outcome
+  is missing. Resident contradictions latch the SAME irreversible global fault
+  as M2.2, immediately denying all new Search/Response/NOTIFY authorities.
+  Reconciliation and return remain possible. Post-handoff deadline overflow
+  preserves facts and pinning, fails closed and latches fault.
+
+E is one bank of configured records (1..4096), no live eviction. Unfinished
+metadata are capped at min(E,Q), a storage mirror, NOT another Q bank. The cache
+never acquires or releases M2.2 Q credits. History-only records do not count as
+unfinished. Full is atomic and may persist until cleanup or external return.
+No automatic retry, no E≥Q schema constraint. E-full cannot block the
+Search→Accepted→Response chain by introducing a second required cache resource.
+Global physical admission, rate reservations/refunds and fairness remain M2.4/
+M2.6 obligations. A NOTIFY legitimately retransmitted within Δ after Accepted
+can be suppressed; this accepted interoperability risk requires M5 calibration.
+
+### Resources, cleanup and wake
+
+Record112 B, bucket heads int32[C], C=pow2ceil(2E), intrusive doubly linked chains
+and free list; lookup is worst-case O(E), unlink/free O(1). No growing map.
+Records/heads are allocated lazily at the first eligible NOTIFY, with exact
+len/cap, and retained after drain. Root112 B plus integration16 B plus future
+registry header24 B fit the approved combined256 B envelope. Future registry
+backing24min(E,Q) is CAPACITY only, not implemented or measured storage.
+Maximum delta112E+4C+256+24min(E,Q)=494848 B; consolidated resident envelope
+39980832 B within45694976. Additional scratch4096 B, runtime total5058560 B
+within8388608. These controlled-data bounds exclude GC garbage, allocator,
+stack/runtime and RSS. Compile/preflight startup remain separate. Existing
+`Statistics.CapacityCharge` retains its C.2 meaning.
+
+`Resources` now scans at most E records and separates configured NotifySlabs/
+NotifyRegistry from allocated slabs and Notify occupancy (records, reservations,
+valid history, pins, recoverable, awaiting outcome). The predicates overlap:
+history may be pinned. `Progress.AwaitingOutcome` retains its Search meaning.
+`Progress.BlockedTX` includes NOTIFY pins; `ResponseWork` remains conservative.
+
+One K32 quantum interleaves Legacy and NOTIFY using a persistent outer turn;
+Legacy uses a separate C.2/C.3 turn. A NOTIFY step visits one slot, adjusts at
+most two links and never mutates Q, membership, tickets or Legacy sweeps. New
+pertinent facts arm one E-slot sweep WITHOUT resetting the cursor. Even an
+already visited slot is reached within the next full ring. No-op/hit does not
+rearm. Pinned records do not cause perpetual Runnable. Clock movement arms only
+resident domains; empty drained slabs stay idle. Public events can rearm work;
+the quiescent bound starts after the last pertinent event, not under perpetual
+mutation. At fixed Tick, executable domains cannot starve each other.
+
+Legacy8606720 + E≤8610816 primitive visits, at most269088 full quanta, without
+additional cache→Legacy cleanup mutations. Notify unlink has no later parent
+pass. The three constant-bound Legacy phase transitions are not slot visits.
+Wake scans at most P+Wphysical+Q+E≤6272 records, adding future reservation and
+Accepted-history deadlines, not imaginary deadlines for missing outcomes or
+returns. Observe a deadline with Advance, drain Runnable at that Tick, then
+wait for a future deadline/external fact. Do not busy-loop NextDelivery or
+interpret ResponseWork as a new available ticket.
+
+M2.6 must implement the operational lease registry, shared-Q gate, ClaimOnce,
+worker cancellation, bounded retention, actual fact binding and teardown. M3
+attests origin/route/interfaces and outcomes; M4 constrains topology/firewall;
+M5 verifies ThinQ/DIAL, local/reflected traffic and performance/RSS on hardware.
+No worker, socket, timer, operational AttemptStarted, limiter or scheduler is
+implemented here. M2.3 is not complete until independent review and closure.
+
+The full `NotifyReservation` and its Endpoint are immediate call results, not
+objects for an unbounded retained job history. The future binder may retain only
+its bounded lease/payload descriptor (24+24 B), with fixed endpoint bindings
+shared from its Plan setup. The temporary Endpoint view is part of call scratch,
+not an additional per-credit resident endpoint array. No such binder/registry
+or external-retention enforcement is implemented by this cache.

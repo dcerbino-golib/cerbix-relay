@@ -7,7 +7,7 @@ import "github.com/dcerbino-golib/cerbix-relay/internal/policy"
 const (
 	ResidentAllowance       = 45694976
 	RuntimeScratchAllowance = 8388608
-	RuntimeScratchUpper     = 5054464
+	RuntimeScratchUpper     = 5058560
 	planAllowance           = 2097152
 	originAllowance         = 159 // compact origin144 + owned interface name <=15
 )
@@ -18,6 +18,7 @@ const (
 // includes the separately allocated bounded proof backings, once per origin.
 type CapacityBreakdown struct {
 	PendingSlabs, ResponseSlabs, Plan                  int
+	NotifySlabs, NotifyRegistry                        int
 	SearchOrigins, ResponseOrigins, ResponseRaw        int
 	InternalWire, ExternalPayload, ExternalDescriptors int
 	ScopedResident                                     int
@@ -34,6 +35,7 @@ type ResourceUsage struct {
 	Subscribers, Physicals, Memberships, WorkCredits int
 	ResponseOrigins, HoldOrigins, ResponseJobs       int
 	RetainedUpper                                    int
+	Notify                                           NotifyStatistics
 }
 
 type ResourceAccounting struct {
@@ -105,7 +107,7 @@ func capacityBreakdown(p policy.CorrelationParameters) (CapacityBreakdown, error
 	return v, nil
 }
 
-// Resources is an O(1), allocation-bounded snapshot of capacity and occupancy.
+// Resources is an O(E), allocation-bounded snapshot of capacity and occupancy.
 // It preserves Statistics.CapacityCharge's original C.2 meaning. It creates no
 // reservation or send authority and imposes no new configuration requirements.
 func (e Engine) Resources() (ResourceAccounting, error) {
@@ -114,6 +116,22 @@ func (e Engine) Resources() (ResourceAccounting, error) {
 		return ResourceAccounting{}, fail(Invalid)
 	}
 	c, err := capacityBreakdown(s.params)
+	if err != nil {
+		return ResourceAccounting{}, err
+	}
+	dp, err := s.plan.DedupParameters()
+	if err != nil {
+		return ResourceAccounting{}, fail(Invalid)
+	}
+	c.NotifySlabs, err = byteTerms([2]int{1, 256}, [2]int{dp.Entries, 112}, [2]int{notifyBuckets(dp.Entries), 4})
+	if err != nil {
+		return ResourceAccounting{}, err
+	}
+	c.NotifyRegistry, err = byteTerms([2]int{min(dp.Entries, s.params.SSDPQueue), 24})
+	if err != nil {
+		return ResourceAccounting{}, err
+	}
+	c.ScopedResident, err = byteTerms([2]int{1, c.ScopedResident}, [2]int{1, c.NotifySlabs}, [2]int{1, c.NotifyRegistry})
 	if err != nil {
 		return ResourceAccounting{}, err
 	}
@@ -136,6 +154,18 @@ func (e Engine) Resources() (ResourceAccounting, error) {
 		u.ResponseOrigins, u.HoldOrigins, u.ResponseJobs = r.used, r.held, r.jobs
 		u.ResponseRaw, u.ResponseWire = r.rawBytes, r.wireBytes
 	}
+	// Actual backing differs from the 256-byte capacity envelope: integration
+	// adds 16 bytes to the historical pending root; notifyState owns 112 bytes.
+	// The future registry and its header are never reported as allocated.
+	notifyAllocated := 16
+	if s.notify != nil {
+		notifyAllocated += 112 + 112*cap(s.notify.records) + 4*cap(s.notify.buckets)
+	}
+	u.AllocatedSlabs, err = byteTerms([2]int{1, u.AllocatedSlabs}, [2]int{1, notifyAllocated})
+	if err != nil {
+		return ResourceAccounting{}, err
+	}
+	u.Notify = e.NotifyStatistics()
 	u.RetainedUpper, err = byteTerms([2]int{1, u.AllocatedSlabs}, [2]int{1, u.ResponseProofBacking}, [2]int{1, c.Plan}, [2]int{u.Subscribers, originAllowance}, [2]int{u.ResponseOrigins, originAllowance}, [2]int{1, u.ResponseRaw}, [2]int{1, u.SearchWire}, [2]int{1, u.ResponseWire})
 	if err != nil {
 		return ResourceAccounting{}, err

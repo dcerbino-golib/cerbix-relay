@@ -31,7 +31,7 @@ func TestResourceFormulasAndLayouts(t *testing.T) {
 			}
 		}
 	}
-	if unsafe.Sizeof(pending{}) != 328 || unsafe.Sizeof(responseState{}) != 344 || unsafe.Sizeof(subscriber{}) != 112 || unsafe.Sizeof(physical{}) != 200 || unsafe.Sizeof(membership{}) != 48 || unsafe.Sizeof(responseBatch{}) != 144 || unsafe.Sizeof(responseAssociation{})+unsafe.Sizeof(holdLink{}) != 64 || unsafe.Sizeof(responseEndpoint{}) != 48 || unsafe.Sizeof(delivery{}) != 688 {
+	if unsafe.Sizeof(pending{}) != 344 || unsafe.Sizeof(responseState{}) != 344 || unsafe.Sizeof(subscriber{}) != 112 || unsafe.Sizeof(physical{}) != 200 || unsafe.Sizeof(membership{}) != 48 || unsafe.Sizeof(responseBatch{}) != 144 || unsafe.Sizeof(responseAssociation{})+unsafe.Sizeof(holdLink{}) != 64 || unsafe.Sizeof(responseEndpoint{}) != 48 || unsafe.Sizeof(delivery{}) != 688 {
 		t.Fatal("accounted layout changed")
 	}
 	if unsafe.Sizeof(SearchAttempt{})+unsafe.Sizeof([]byte{}) != 48 || unsafe.Sizeof(DeliveryCandidate{})+unsafe.Sizeof([]byte{}) != 48 {
@@ -53,7 +53,7 @@ func TestResourceFormulasAndLayouts(t *testing.T) {
 func TestResourceUsageAndEmptyWake(t *testing.T) {
 	c, _, e := fixture(t, 1, 8, 8, 2)
 	initial, _ := e.Resources()
-	if initial.Usage.AllocatedSlabs != initial.Capacity.PendingSlabs || initial.Usage.WorkCredits != 0 {
+	if initial.Usage.AllocatedSlabs != initial.Capacity.PendingSlabs+16 || initial.Usage.WorkCredits != 0 {
 		t.Fatal(initial)
 	}
 	legacy := e.Statistics().CapacityCharge
@@ -186,7 +186,7 @@ func TestRuntimeScratchDimensionalPremises(t *testing.T) {
 		t.Fatal("domains", semantic, parser)
 	}
 	want := (64+8+4)*49152 + 3*131072 + (64+8+8)*8192 + 262144 + 8192
-	if want != RuntimeScratchUpper || want >= RuntimeScratchAllowance {
+	if want+4096 != RuntimeScratchUpper || want >= RuntimeScratchAllowance {
 		t.Fatal("runtime scratch proof", want)
 	}
 }

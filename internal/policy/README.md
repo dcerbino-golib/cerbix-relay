@@ -57,3 +57,9 @@ be mixed with other parse instances by `ComposeSSDP`.
 `SearchProofMatchesResponse` is the compact equivalent of the static matcher;
 neither a proof, a reference nor a true match grants pending or dispatch authority.
 There is no serializer from proof, runtime correlation, hold queue or send path.
+
+`Plan.DedupParameters()` returns an independent value snapshot of existing
+SSDP enabled/entries/window configuration. Zero Plan fails closed. It adds no
+schema keys, runtime readiness, reservations or send authority; the same Plan's
+CorrelationParameters supplies the remaining limits. NOTIFY egress is evaluated,
+prepared and composed normally before service derives a private dedup key.

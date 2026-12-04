@@ -14,6 +14,9 @@ type Progress struct {
 }
 
 func (s *pending) dirty() {
+	if s.fault && s.notify != nil {
+		s.notify.dirty()
+	}
 	// Two complete rings cover unlink followed by parent reclamation, regardless
 	// of the current cursor. New events do not reset cursor or allocate timers.
 	s.sweep = 2 * (len(s.subs) + len(s.phys) + len(s.edges))
@@ -111,29 +114,51 @@ func (e Engine) Advance(now Tick) (Progress, error) {
 		return Progress{}, err
 	}
 	n := 0
-	for n < CleanupQuantum && (s.sweep > 0 || (s.responses != nil && s.responses.sweep > 0)) {
-		if s.responses != nil && s.responses.sweep > 0 && (s.sweep == 0 || n%2 == 1) {
-			s.responseStep()
-			n++
-			continue
+	for n < CleanupQuantum {
+		legacy := s.sweep > 0 || (s.responses != nil && s.responses.sweep > 0)
+		notify := s.notify != nil && s.notify.sweep > 0
+		if !legacy && !notify {
+			break
 		}
-		limits := [3]int{len(s.subs), len(s.phys), len(s.edges)}
-		if s.cursor == limits[s.phase] {
-			s.phase = (s.phase + 1) % 3
-			s.cursor = 0
-			continue
+		if notify && (s.notifyTurn || !legacy) {
+			s.notifyStep()
+			s.notifyTurn = false
+		} else {
+			s.legacyStep()
+			s.notifyTurn = true
 		}
-		s.cleanupOne()
-		s.cursor++
-		s.sweep--
 		n++
 	}
+
 	return s.progress(n), nil
+}
+
+// legacyStep preserves a separate C.2/C.3 turn; Notify steps never change it.
+func (s *pending) legacyStep() {
+	if s.responses != nil && s.responses.sweep > 0 && (s.sweep == 0 || s.legacyTurn) {
+		s.responseStep()
+		s.legacyTurn = false
+		return
+	}
+	limits := [3]int{len(s.subs), len(s.phys), len(s.edges)}
+	// At most three phase transitions (including the possibly empty edge slab).
+	for s.cursor == limits[s.phase] {
+		s.phase = (s.phase + 1) % 3
+		s.cursor = 0
+	}
+	s.cleanupOne()
+	s.cursor++
+	s.sweep--
+	s.legacyTurn = true
 }
 
 func (s *pending) progress(steps int) Progress {
 	rr, rb, ready := s.responseProgress()
-	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr, BlockedTX: s.tx > 0 || s.unresolved > 0 || rb, AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready}
+	nr, nb := false, false
+	if s.notify != nil {
+		nr, nb = s.notify.sweep > 0, s.notify.pins > 0
+	}
+	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr || nr, BlockedTX: s.tx > 0 || s.unresolved > 0 || rb || nb, AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready}
 }
 
 // WakeView is a read-only scheduling snapshot at the last observed Tick. A
@@ -145,7 +170,7 @@ type WakeView struct {
 	HasDeadline bool
 }
 
-// Wake scans at most P+W+Q primary records, without allocation or a new index.
+// Wake scans at most P+W+Q+E primary records, without allocation or a new index.
 // Response association deadlines are minima of their pinned subscriber and
 // physical deadlines; reserved ticket deadlines are included explicitly. Past
 // deadlines are handled by already runnable cleanup, never by polling Wake.
@@ -180,6 +205,17 @@ func (e Engine) Wake() (WakeView, error) {
 				if r.id != 0 && r.state == deliveryReserved {
 					include(r.end)
 				}
+			}
+		}
+	}
+	if s.notify != nil && !s.fault {
+		for i := range s.notify.records {
+			r := &s.notify.records[i]
+			if r.phase == notifyReserved {
+				include(r.reserveEnd)
+			}
+			if r.outcome == Accepted {
+				include(r.historyEnd)
 			}
 		}
 	}

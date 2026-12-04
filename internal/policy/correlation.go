@@ -183,3 +183,19 @@ func (p Plan) ReevaluateResponse(i IngressRef) (Evaluation, error) {
 	}
 	return p.evaluateSSDP(i.origin.metadata, i.origin.raw, i.origin)
 }
+
+// DedupParameters is a copy of the existing SSDP dedup configuration. It does
+// not establish service readiness or reserve operational work.
+type DedupParameters struct {
+	SSDPEnabled bool
+	Entries     int
+	Window      time.Duration
+}
+
+func (p Plan) DedupParameters() (DedupParameters, error) {
+	if p.state == nil {
+		return DedupParameters{}, deny(InvalidPlan)
+	}
+	c := p.state.cfg
+	return DedupParameters{c.SSDP.Enabled, c.Limits.DedupEntries, c.SSDP.DedupWindow}, nil
+}
