@@ -1,9 +1,9 @@
 # Functional specification
 
-Status: accepted architecture with implemented M1 components and M2.1–M2.4 pure
-policy, SSDP correlation, NOTIFY deduplication and temporal accounting.
+Status: accepted architecture with implemented M1 components and M2.1–M2.5 pure
+policy, SSDP correlation, NOTIFY deduplication, temporal accounting and WoL scheduling.
 No executable relay or network service is available. Operational integration and device validation below remain
-future acceptance criteria; §6 defines deduplication and §8 defines temporal accounting.
+future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map
 
@@ -12,11 +12,11 @@ future acceptance criteria; §6 defines deduplication and §8 defines temporal a
 | Configuration | [JSON v1](configuration.md): Decode, Validate, finite defaults | CLI and host readiness |
 | SSDP syntax | [Datagram parsing](ssdp-validation.md): strict CRLF and atomic response concatenation | Representative real-device framing |
 | SSDP semantics | Contextual matrix, typed owned snapshot, target/USN/LOCATION rules | Runtime authorization and egress |
-| WoL | [Exact payload codec](wol-validation.md), standard generation | MAC authorization, scheduler and transmission |
+| WoL | [Exact payload codec](wol-validation.md), MAC policy, standard generation and bounded scheduler | Operational binding and transmission |
 | Static feasibility | [Preflight](preflight.md), joint witnesses and fail-closed gate | Application integration and runtime prerequisites |
 | Static policy/egress | Owned conjunctive selectors, validated filtered output, compact provenance | Operational dispatch authority |
 | SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, accounted admission/reservation and resource/Wake views | Single-owner operational binder and UDP transport |
-| Temporal accounting | Bounded packet buckets, escrow ledger and client pinning | Actual attempt attestations, ClaimOnce and WoL scheduling |
+| Temporal accounting | Bounded packet buckets, escrow ledger and client pinning | Actual attempt attestations and ClaimOnce |
 
 Syntax acceptance, semantic validity, formal Config validity, static feasibility,
 authorization and service availability must never be treated as interchangeable.
@@ -248,16 +248,73 @@ Regenerate a standard packet for the configured device and transmit only on
 its configured device-side broadcast/interface. Never retransmit arbitrary
 input bytes. Conversion from ThinQ does not preserve the ThinQ suffix.
 
-Use a nonblocking scheduler with cancellable timers, bounded queues and retries,
-and cooldown per device. Reserve a device when accepting a sequence so parallel
-requests cannot schedule overlapping sequences for it. Other devices must not
-be blocked by its cooldown. Coalesce or reject duplicates without growing an
-unbounded backlog; do not replay requests discarded during cooldown later.
+M2.5 implements a pure deterministic scheduler in the accounted Engine, sharing
+its immutable Plan, Bank and WorkBinding. No socket, autonomous timer, goroutine,
+implicit clock or operational coordinator is introduced. One sequence per device
+owns one inline standard 102-byte wire; `L=min(wol_queue,D)` bounds sequences.
+Duplicates/cooldown requests are rejected, not coalesced or replayed later.
+Pre-admission follows M2.4; semantic admission is non-refundable only for a
+published sequence. Device busy state takes precedence over cooldown.
 
-Approved initial timing values: three sends at 0/200/400 ms and a two-second cooldown
-after the last actual send. This removes the proof of concept's additional
-blocking sleep after its last send; compatibility must be tested. Errors must
-not cause unlimited retries or immediately bypass the cooldown/rate budget.
+Configured send count N is 1–3 (default 3), spacing I is 1–1000 ms (default 200),
+and cooldown C is 2000–60000 ms (default 2000); reduced settings are respected.
+With internal validity floor F=1 second, `H=N*F+(N-1)*I` and
+`SequenceEnd=t0+H`. Every attempt has that same immutable exclusive deadline.
+First Due=t0; later Due=authenticated actualAt+I, or first definitive NotSent
+observation+I. There is no catch-up, sliding extension or automatic retry.
+These are eligibility times, not promised transmission times; defaults permit
+0/200/400 ms only when authentic facts and resources allow them.
+
+`AdmitWake`, `NextWake`, `HandoffWake`, then `WakeOffer` form the pure path.
+NextWake consumes one slot only after atomic native identity, rate reservation,
+escrow, shared work credit and reciprocal binding publication. Rate/Q/ledger
+denial terminates remaining slots even for the first attempt; transient saturation
+fragility is accepted for M5 validation. NotSent/revocation after publication does
+not restore the slot. There is at most one resident attempt per sequence.
+Handoff lends storage once; repeated Offer reads do not create another lease or
+handoff. Offer aliases still require non-substitutable binding/ClaimOnce in M2.6.
+
+Spacing and cooldown use the last authenticated actual attempt, including
+FailedSend. NotSent and cancellation without an attempt create no cooldown debt.
+Outcome, Started, Returned and Closure are independent facts. Unknown Indeterminate
+terminates remaining slots and can quarantine escrow; Returned alone is not a
+fence. The first trustworthy fence provides an immutable prudential upper bound,
+not synthetic Started; an existing upper cooldown is never shortened. Debt survives
+sequence recycle. Busy persists while ownership or reconciliation facts remain.
+Authentic temporal incompatibility faults irreversibly and preserves prudential
+Spent/correction one-use without validating an illicit timestamp. Bounds are
+checked; post-handoff overflow preserves reconciliation rather than wrapping.
+Expired Next/Handoff without attempt evidence is ordinary denial, not such a fault.
+
+M25C-F1 remains classified Major: the Grant Started/Closure path now reuses native
+Wake device/generation/backlink validation before financial or cooldown mutation.
+The owner accepted the remediation on Codex verification; the additional Claude
+R2 was waived, not passed. Three historical dimensional failures remain preserved
+with pending352→360 and ResourceAccounting384→496 explanations; current unit gates
+pass. This is completion of M2.5's pure model, not an operational relay approval.
+
+M2.5 allowance: `256+16D+(224+4+24)L≤17408` resident bytes and 4096 scratch bytes.
+Sequence≤224 B, device16 B, direct4L and conditional future control24L are bounded;
+no second Plan/Bank/WorkBinding or external descriptor pool is added. External
+payload capacity becomes `Q*max(B,102)` when WoL is enabled, replacing the old term.
+Cumulative resident40209960/45694976 B, runtime scratch5070848/8388608 B and
+total45280808/54083584 B distinguish structural capacity, occupancy, allocated
+backing and conditional caller retention. Startup/runtime overhead and RSS are
+separate; these values are not physical heap or latency measurements.
+
+One K32 quantum uses persistent Legacy/Notify/Wake turns, with C2/C3 alternation
+preserved. Coalesced credit-return notices allow Response progress without new
+hold/tournament algorithms. At fixed Tick after the last pertinent event, the
+bound is17221761 primitives /538181 quanta; Wake view visits≤6336 records.
+Drain Runnable at fixed Tick; borrowed storage, outcome/fence waits and isolated
+cooldown/refill must not cause polling. WakeWork can describe already owned work.
+
+M2.6 remains responsible for ClaimOnce, NR-02 immutable lease/wire/endpoint pairing,
+Offer alias protection, bounded registry, globally shared operational Q and
+attested reconciliation. SSDP O-R3-1 is still open; Wake remediation does not fix
+it. Late-event observability remains limited after retirement, without tombstones.
+M3 provides real transport attestations; M5 must validate rate/Q saturation,
+spacing/cooldown calibration and ThinQ/device interoperability on target hardware.
 
 ## 8. Resource limits and error handling
 
@@ -312,7 +369,7 @@ rates, including bursts. Pre scopes use 2Sc/2Sg for Search/Wake and 2Rd/2Rg for
 Query/Notify, separated by role. Search admission costs one per ingress, including
 coalesced requests; Response admission costs k eligible messages once before hold;
 Notify admission costs one even on a history hit, in pools separate from Response.
-WoL admission costs one sequence (client/global/device); scheduling remains M2.5.
+WoL admission costs one published sequence (client/global/device); §7 defines scheduling.
 k=0 grants no work; k beyond an admission burst denies atomically without splitting.
 
 Egress uses packet buckets only: shared global Rg, client/device/multicast scopes Rd.
