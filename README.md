@@ -3,7 +3,7 @@
 Selective application-level SSDP and Wake-on-LAN relay between VLANs, written in Go.
 
 **Early development: pure protocol, configuration, static policy and SSDP
-correlation and NOTIFY deduplication components are implemented through M2.3.
+correlation, NOTIFY deduplication and temporal accounting are implemented through M2.4.
 There is no executable relay, CLI, running service, installation procedure or
 published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
@@ -37,7 +37,8 @@ no Raspberry Pi deployment or network validation of this Go relay is claimed.
 | `internal/ssdp` | Datagram framing, semantic validation, typed owned results, URL parsing/matching | Transport and deduplication; policy/egress and correlation are separate packages |
 | `internal/preflight` | Exact limits mapping, per-capability feasibility, joint coverage, fail-closed gate | Host readiness and operational runtime prerequisites |
 | `internal/policy` | Owned conjunctive policy, safe SSDP/WoL egress preparation, compact correlation provenance | Operational dispatch authorization |
-| `internal/service` | Pure SSDP pending, pre-seal coalescing, Accepted-only hold/correlation, endpoint fanout, NOTIFY-only deduplication, resource accounting and wake views | Rate limiting, WoL scheduling, operational coordinator and UDP transport |
+| `internal/service` | Pure SSDP pending, pre-seal coalescing, Accepted-only hold/correlation, endpoint fanout, NOTIFY-only deduplication, accounted rate integration and resource/wake views | WoL scheduling, operational coordinator and UDP transport |
+| `internal/ratelimit` | Bounded fixed-point packet buckets, atomic escrow reservations, client pinning and settlement | Policy authority, operational ClaimOnce and transport attestations |
 
 Syntax, semantics, configuration validity, static feasibility, runtime
 authorization and service availability are different checks. None of the current
@@ -52,10 +53,18 @@ The cache E is exclusively NOTIFY: no temporal cross-ingress Search/Response
 suppression or general EchoTx view; M2.2 identities/lifecycle remain authoritative.
 Operational anti-loop behavior and ThinQ/DIAL interoperability still require M3/M5.
 
+M2.4 implementation and independent review are complete at commit
+`67ab6318ec47c77b8e122a94014c1333fa199bdd`. Codex implemented this milestone;
+Claude independently reviewed it through R3 (zero Blocker, Major or Minor).
+M24-R-01, M24-R-02 and M24-R2-01 are resolved; the rational oracle is permanent. Two documented observations remain binding future work:
+settlement after an incompatible first fence, and late-event observability after
+retirement. Both are detailed in the [service contract](internal/service/README.md#binding-follow-up-before-the-m26-binder).
+An Offer/Grant is still insufficient for an operational attempt before M2.6.
+
 Verified maxima are P=Wphysical=1024, D=64, J=65536, shared Q=128, H=128, R=256,
 E=4096 and unfinished Notify≤min(E,Q)≤128. The structural controlled resident
-envelope is 39,980,832 B within 45,694,976 B; runtime scratch is 5,058,560 B within
-8,388,608 B, totaling 45,039,392 B within 54,083,584 B. These assume one owner/Plan,
+envelope is 40,192,552 B within 45,694,976 B; runtime scratch is 5,066,752 B within
+8,388,608 B, totaling 45,259,304 B within 54,083,584 B. These assume one owner/Plan,
 a bounded future registry and one external payload copy plus a 48 B descriptor per
 shared Q credit. Capacity, occupancy, backing allocation and conditional external
 retention are distinct; startup, allocator/runtime overhead and RSS are separate.
@@ -79,7 +88,8 @@ internal/ssdp/         syntax, semantics, targets and LOCATION
 internal/wol/          Wake-on-LAN payload codec
 internal/preflight/    static configuration feasibility
 internal/policy/       static authorization, egress and compact provenance
-internal/service/      pure SSDP correlation, NOTIFY dedup and resource accounting
+internal/ratelimit/    pure temporal buckets, escrow and bounded ledger
+internal/service/      pure correlation, NOTIFY dedup and accounted integration
 configs/example.json  synthetic example, not production configuration
 docs/                  contracts and validation documentation
 docs/adr/              accepted decisions and their evolution
@@ -134,15 +144,16 @@ commands, evidence boundaries and future gates.
 |---|---|---|
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
-| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | In progress; M2.1–M2.3 completed; next M2.4 rate limiting and accounting |
+| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | In progress; M2.1–M2.4 completed; next M2.5 Scheduler WoL |
 | M3 | Linux transport and integration | Not started |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
 Go 1.26.0 is the verified minimum for the current pure components. M2 is not
-complete: rate limiting, WoL scheduling, operational coordination
+complete: WoL scheduling, operational coordination
 and the overall M2 quality gate remain future work. There is no production-ready
 relay; Linux ARM64 execution and hardware validation remain pending.
+M2.5, M2.6 and M2.7 have not started; checkpoint D has not been proposed.
 
 Do not commit operational configurations, real network/device identifiers,
 credentials, captures or sensitive reports. Use synthetic fixtures; the private

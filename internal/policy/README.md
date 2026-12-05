@@ -25,8 +25,9 @@ never yields a recoverable partial batch. No fanout or recipient selection exist
 check. It is not pending membership, an Accepted event or a temporal verdict.
 Response prepared datagrams report `RequiresPending()` and expose no destination.
 There is no dispatch permission type, pending boolean, send API or dispatch path.
-All prepared payloads (including Search, Notify and WoL) still require future
-runtime admission, state/resource checks and dispatch authorization.
+All prepared payloads (including Search, Notify and WoL) require service
+admission and state/resource checks. M2.4 provides pure temporal accounting;
+operational dispatch authorization remains M2.6/M3.
 
 `PrepareWoL(WakeCandidate)` regenerates exactly 102 standard bytes. Its abstract
 endpoint selects the device interface/IP, an ephemeral source port and the
@@ -74,3 +75,11 @@ The pre-global role is supplied by the future attested transport binding, not
 by a parsed start-line. Client identity is IPv4 without its source UDP port.
 Source ports still undergo the unchanged D2 nonzero check. No schema or
 metadata authorization rule is changed by this accounting classification.
+
+The implemented accessors are `Plan.RateParameters() (RateParameters, error)`,
+`Plan.ClassifyRateIngress(Metadata, int) (IngressScope, error)` and
+`Plan.OwnsIngressScope(IngressScope) bool`. Scope exposes `Role()`,
+`ClientIPv4() ([4]byte, bool)` and `Device() DeviceRef`; none is send permission.
+`service.NewAccounted` consumes these values from its own Plan, with no mutable
+Config attachment. D2, D8-R egress, D9-R capacity and D10-R outcome/accounting
+remain separate checks. M2.4 added no schema fields or policy authorization rule.

@@ -1,9 +1,9 @@
 # Functional specification
 
-Status: accepted architecture with implemented M1 components and M2.1–M2.3 pure
-policy, SSDP correlation and NOTIFY deduplication. No executable relay or network
-service is available. Operational integration and device validation below remain
-future acceptance criteria; §6 defines the completed pure deduplication scope.
+Status: accepted architecture with implemented M1 components and M2.1–M2.4 pure
+policy, SSDP correlation, NOTIFY deduplication and temporal accounting.
+No executable relay or network service is available. Operational integration and device validation below remain
+future acceptance criteria; §6 defines deduplication and §8 defines temporal accounting.
 
 ## Implementation map
 
@@ -15,7 +15,8 @@ future acceptance criteria; §6 defines the completed pure deduplication scope.
 | WoL | [Exact payload codec](wol-validation.md), standard generation | MAC authorization, scheduler and transmission |
 | Static feasibility | [Preflight](preflight.md), joint witnesses and fail-closed gate | Application integration and runtime prerequisites |
 | Static policy/egress | Owned conjunctive selectors, validated filtered output, compact provenance | Operational dispatch authority |
-| SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, resource/Wake views | Rate limiting, single-owner operational binder and UDP transport |
+| SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, accounted admission/reservation and resource/Wake views | Single-owner operational binder and UDP transport |
+| Temporal accounting | Bounded packet buckets, escrow ledger and client pinning | Actual attempt attestations, ClaimOnce and WoL scheduling |
 
 Syntax acceptance, semantic validity, formal Config validity, static feasibility,
 authorization and service availability must never be treated as interchangeable.
@@ -268,8 +269,9 @@ Saturation must reject/coalesce input predictably and preserve process health.
 Do not claim zero amplification merely because requests are allowlisted.
 
 The following are approved starting values, now represented by finite config
-fields and parser ceilings, not validated production guarantees or implemented
-runtime enforcement. Full ranges/defaults are in [configuration](configuration.md):
+fields and parser ceilings, not validated production guarantees. Pure M2.4
+accounting enforces the approved catalog; operational enforcement remains M2.6/M3.
+Full ranges/defaults are in [configuration](configuration.md):
 
 | Parameter | Initial contract value | Evidence still needed |
 |---|---:|---|
@@ -288,12 +290,77 @@ runtime enforcement. Full ranges/defaults are in [configuration](configuration.m
 | WoL device cooldown | 2 seconds after last send | Flood and compatibility tests |
 
 Initial Search/Response rates, bursts, response budgets, queues/cache and WoL
-retry=0 are validated configuration data. Global/per-source WoL, NOTIFY and egress
-budgets, limiter cardinality, accounting and shutdown policy still require M2 or
-integration decisions before network operation. No missing value means unlimited.
+retry=0 are validated configuration data. The M2.4 catalog derives admission and
+egress scopes from those same immutable values, without schema additions.
+Operational Q, scheduling and shutdown integration remain future gates.
+No missing value means unlimited.
 Static preflight requires at least one joint witness per active obligation; it
 does not guarantee runtime capacity, delivery or that every authorized endpoint
 and revision is covered. Reduced coverage is explicitly reported.
+
+### M2.4 pure rate and accounting contract
+
+`service.NewAccounted(Plan)` owns one private `ratelimit.Bank`; copies share the
+same owner. `service.New` remains a structural regression model without Offers.
+Four separate pre-parser globals charge known attested Search/Wake/Query/Notify
+roles before parsing, including malformed/truncated/oversize input. Unknown roles
+create no scope or parse work. D2 remains unchanged and precedes IP/device scope
+creation; role/origin assertions must be obtained by M3, never inferred from wire.
+
+Let Sc/Sg be configured Search client/global rates and Rd/Rg Response device/global
+rates, including bursts. Pre scopes use 2Sc/2Sg for Search/Wake and 2Rd/2Rg for
+Query/Notify, separated by role. Search admission costs one per ingress, including
+coalesced requests; Response admission costs k eligible messages once before hold;
+Notify admission costs one even on a history hit, in pools separate from Response.
+WoL admission costs one sequence (client/global/device); scheduling remains M2.5.
+k=0 grants no work; k beyond an admission burst denies atomically without splitting.
+
+Egress uses packet buckets only: shared global Rg, client/device/multicast scopes Rd.
+Search charges global+device-side multicast once, Response global+client-IP+device,
+Notify global+device+client-side multicast, WoL global+device per standard 102-byte send.
+Exact message/byte capacities and P7-R remain independent. For subscriber s,
+`cost(s)=(1,|M_s|,B(M_s))`; the endpoint physical union U pays `cost(U)` once.
+No subscriber pays messages exclusive to another; no partial-mask fitting or
+implicit readmission is allowed. Rate deny for Response is an endpoint-terminal
+decision, not a queued retry. Hold reevaluation never repays ingress admission.
+
+Fixed-point N=10^9 uses explicit monotone nanosecond Tick, checked arithmetic and
+lazy refill `a=min((c-h)N,a+r*dt)`, with `a+hN<=cN`. Escrow occupies burst capacity.
+Admission is non-refundable; output reservation is atomic across at most three
+scopes. Attested attempted/uncertain output consumes according to its facts;
+NotSent refunds once within the remaining burst cap. Uncertain without Started
+or an attested fence stays quarantined. Returned alone is storage return, not a
+fence, outcome or refund. No automatic retry or independent rate-expiry refund.
+
+Client keys are IPv4 without UDP ports; Kc=P. Resident subscribers pin their
+client record through terminal states until authoritative recycle. No eviction
+of debt/pins is allowed. Lease/Grant and native owner/serial/slot identities,
+reciprocal WorkBinding and Never/Live/Retired certificates guard settlement/ABA;
+no fingerprint, arbitrary payload or ledger index creates policy authority.
+First fence is immutable; deadlines are exclusive; earlier valid attempts may
+be observed late. An authentic attempt at/after deadline faults and retains
+prudential Spent evidence, without publishing Active/history or inventing Started.
+Resident post-refund contradictions record one unfunded correction, never debit
+unrelated buckets. Fault irreversibly revokes new authority; ownership and valid
+reconciliation persist. Accounting retirement does not imply premature storage release.
+
+**Binding M2.6 prerequisite (O-R3-1):** Started after the first fence but within
+the deadline currently may latch fault without consuming escrow; subsequent
+NotSent may refund with no correction. Fault prevents reuse, but this settlement
+is NOT aligned with the out-of-deadline F2 path. Before authorizing the operational
+binder, M2.6 MUST preserve the accounting evidence of authentic fence-incompatible
+attempts without validating illicit timestamps, prevent incompatible refund, and
+preserve one-use correction, reconciliation and bounds across pertinent ingress paths.
+This requirement is open; M2.4 closure does not claim it resolved.
+
+M24-R2-02/O-R3-2: retired Grant facts can be stale/no-op, without new authority
+or credit. With fault already latched, native NotSent after retirement may be
+recorded without refund, Active or history. M2.6/M3 MUST preserve ownership/fact
+coherence until reconciliation, evaluate explicit Stale and define late-event
+binding; no historical contradiction detection or extra tombstone is promised.
+NR-02, ClaimOnce, one operational Q, bounded registry/budget and coordinated
+RetryAt/Wake remain mandatory before transmission. See the
+[service contract](../internal/service/README.md#binding-follow-up-before-the-m26-binder).
 
 Malformed or unauthorized inputs are dropped with bounded counters/logs.
 Socket setup failure closes partially initialized resources; missing capabilities
@@ -342,17 +409,18 @@ Planned techniques include unit tests, fake clocks, parser fuzzing, race detecto
 where supported, isolated Linux integration, load tests and authorized device
 tests. [Testing documentation](testing.md) distinguishes the pure tests already
 run from future integration and device trials. Linux ARM64 tests have only been
-cross-compiled with Go 1.26.0 and Go 1.27.4. The current pure packages pass build,
-vet, unit/race tests and coverage on macOS ARM64 with both versions; combined
-coverage is 98.1% with each. All 13 fuzz targets pass short Go 1.26.0 compatibility
-smoke campaigns; extended fuzzing and benchmarks remain Go 1.27.4 evidence.
+cross-compiled with Go 1.26.0 and Go 1.27.4. The M1 gate recorded build,
+vet, unit/race tests and 98.1% coverage on macOS ARM64 with both versions, plus
+13 Go 1.26.0 fuzz smoke campaigns. The final M2.4 R3 gate separately records
+Go 1.27.4 build/vet/unit/race and 91.7% coverage, Go 1.26.0 build/unit/layout,
+and 35-second Bank/Accounted fuzz campaigns on Go 1.27.4.
 There is no Linux ARM64/Raspberry Pi execution or new hardware/network
 interoperability evidence. Go 1.27.4 remains the development toolchain; future
 implementations must repeat minimum-version checks.
 
 The architectural contract is approved. A complete operational specification
-still depends on representative framing evidence, runtime budget/accounting and
-egress decisions, and deployment/privilege evidence. JSON v1 and static preflight
+still depends on representative framing evidence, operational accounting/binding
+and scheduling integration, and deployment/privilege evidence. JSON v1 and static preflight
 are implemented; these remaining gates must stay visible.
 
 ## References

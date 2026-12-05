@@ -22,8 +22,9 @@ old physical search. All client ports share the configured per-IP pending cap.
 `NextSearch` identifies the oldest useful Reserved job. `SealSearch` records
 the caller's abstract dispatch event, seals membership and lends TX ownership.
 It returns a `SearchAttempt`, **not** an operational SendIntent or permission to
-send. A future complete coordinator must apply dedup/loop/rate/output gates
-before recording a real dispatch. This package supplies no permissive substitute
+send. The accounted model below applies pure admission/rate/output gates.
+The future coordinator must bind them to dedup/loop checks and ClaimOnce before
+an operational attempt. This package supplies no permissive substitute
 for those missing gates. Response preparation/reservation is described below;
 operational Response transmission remains unimplemented.
 
@@ -80,8 +81,8 @@ Lookups by opaque ID are O(1). Read/admission/seal selection scans are finite:
 at most P/W/J configured slots and at most D candidate groups, with byte compares
 bounded by B. Cleanup itself never scans secondary lists inside one step.
 Hold, Response correlation and fanout reservations are implemented below. Final
-operational rate limiting and transport remain unimplemented. NOTIFY-only pure
-deduplication is described in the M2.3 candidate section below; binding its veto
+operational binding and transport remain unimplemented. Pure M2.4 rate
+accounting and NOTIFY-only deduplication are described below; binding its veto
 to operational dispatch remains M2.6. Controlled resource accounting follows.
 Synthetic tests do not establish
 LG ThinQ/DIAL interoperability or Linux execution.
@@ -135,10 +136,10 @@ Active members proceed without waiting for in-flight members at that endpoint;
 a later Accepted cannot append messages or issue a second ticket.
 
 `CommitDelivery` rechecks every witness/deadline/fault and consumes the one-use
-C.3 ticket, lending its lifetime. It is still NOT a SendIntent. M2.4/M2.6 must
-atomically bind actual physical rate/output reservations and apply dedup/loop
-checks before any real transmission. This package implements none of those
-missing gates, and accepting a capacity snapshot does not replace them.
+C.3 ticket, lending its lifetime. In the accounted model it hands off the rate
+reservation made before publishing the ticket. It is still NOT a SendIntent.
+M2.6 must bind operational dedup/loop checks and ClaimOnce before transmission;
+a capacity snapshot is not proof of an external reservation or transport authority.
 
 `ResolveDelivery` attests final wire ownership return plus NotSent, Attempted or
 Uncertain. There is deliberately no Response Accepted result. NotSent refunds
@@ -154,7 +155,7 @@ Recovery after fault requires a fresh owner after controlled teardown.
 saturation flag. Physical cumulative metrics saturate; per-request admission
 checks remain bounded by Rp/Rb. Search `Statistics.Work` includes Response job
 credits; Response borrowed storage has its separate counter. These are C.3
-structural/request accounts. The C.4 controlled resource breakdown below is separate from future M2.4 rate accounting.
+structural/request accounts. The C.4 controlled resource breakdown below is separate from the M2.4 temporal rate accounting described below.
 
 ## Hold storage handoff and chronological promotion
 
@@ -359,8 +360,9 @@ never acquires or releases M2.2 Q credits. History-only records do not count as
 unfinished. Full is atomic and may persist until cleanup or external return.
 No automatic retry, no E≥Q schema constraint. E-full cannot block the
 Search→Accepted→Response chain by introducing a second required cache resource.
-Global physical admission, rate reservations/refunds and fairness remain M2.4/
-M2.6 obligations. A NOTIFY legitimately retransmitted within Δ after Accepted
+Pure M2.4 supplies global admission and rate reservations/refunds. Operational
+Q and coordination remain M2.6 obligations; no fairness guarantee is added.
+A NOTIFY legitimately retransmitted within Δ after Accepted
 can be suppressed; this accepted interoperability risk requires M5 calibration.
 
 ### Resources, cleanup and wake
@@ -406,10 +408,12 @@ M2.6 must implement the operational lease registry, shared-Q gate, ClaimOnce,
 worker cancellation, bounded retention, actual fact binding and teardown. M3
 attests origin/route/interfaces and outcomes; M4 constrains topology/firewall;
 M5 verifies ThinQ/DIAL, local/reflected traffic and performance/RSS on hardware.
-No worker, socket, timer, operational AttemptStarted, limiter or scheduler is
-implemented here. The pure M2.3 implementation is committed as
+No worker, socket, timer, operational AttemptStarted or scheduler is
+implemented here; the pure limiter is described below. The pure M2.3
+implementation is committed as
 `ea881e2be3582545ea7e6c178afbd68e63624e53`, independently reviewed and closed.
-M2 remains in progress; the next phase is M2.4 rate limiting and accounting.
+M2 remains in progress; M2.4 is complete in the pure model and the next phase is
+M2.5 Scheduler WoL. M2.5/M2.6/M2.7 have not started; checkpoint D is not proposed.
 
 The full `NotifyReservation` and its Endpoint are immediate call results, not
 objects for an unbounded retained job history. The future binder may retain only
@@ -452,7 +456,7 @@ fault and exact ownership release. None of the binder is implemented here.
 The 152+96=248≤256 B feasibility observation does NOT approve a future layout;
 M2.6 must recount ALL coordinator/registry resources before claiming the bound.
 
-The final scoped resident envelope is 39980832≤45694976 B and runtime scratch
+The historical M2.3 scoped resident envelope is 39980832≤45694976 B and runtime scratch
 5058560≤8388608 B: total 45039392≤54083584 B. Margins are 5714144 resident,
 3330048 scratch and9044192 total bytes, not authority to increase any allowance.
 Capacity, occupancy, actual backing, conditional external retention and startup
@@ -460,7 +464,7 @@ remain distinct. M2.7 must consolidate the independent oracles/probes, preserve
 C1 copyConfig/F1 raw-copy backlog and recheck cumulative quality/budgets;
 checkpoint D is due only after M2 completion. WoL scheduling remains M2.5.
 
-## Accounted model (M2.4 candidate)
+## Accounted model (M2.4 completed)
 
 `NewAccounted` creates one private rate Bank from the same immutable Plan.
 Copies of Engine share that owner. There is no attach, reset or hot reload.
@@ -519,7 +523,8 @@ controlled-data bounds, not heap/RSS measurements. Startup is separate.
 Private Wake accounting primitives cover sequence admission and individual
 102-byte sends; scheduling, spacing and cooldown remain M2.5. Effective global
 Q, operational lease registry, ClaimOnce and final transport gates remain
-M2.6/M3. M2.4 completion is subject to independent review.
+M2.6/M3. M2.4 is committed and independently reviewed; the binding prerequisites
+below remain open before operational transmission.
 
 ### M2.4 remediation: bridge certificates and first fence
 
@@ -555,3 +560,104 @@ they survive until the whole ticket is cleared. Witness32 and ticket688 remain
 unchanged. No timestamp or serial domain is shortened and no unsafe is used.
 All statements concern the pure model; ClaimOnce and truthful transport facts
 remain M2.6/M3 obligations, with no operational send permission added here.
+
+### Deadline consistency and prudential settlement
+
+An authentic Started or outcome AttemptKnown at/after the exclusive native end
+uses the same `rateExpiredAttempt` path: authenticate the reciprocal bridge,
+latch fault, apply Spent, then complete only already-attested native facts.
+This records accounting evidence of a real attestation, not a synthesized
+Started/Accepted, timestamp or syscall. No Active/history is published.
+First fence and validated actualAt are unchanged. NotSent cannot refund this
+resident paid ledger or Rp/Rb; post-refund contradiction records an unfunded
+correction once, without debiting other buckets. Return/outcome remain independent.
+If Response Uncertain+Returned preceded the attestation, completion can release
+witnesses/Q without another event; otherwise borrowed/unresolved parents stay.
+An expired dispatch request without an attempt attestation simply denies and
+does not automatically fault. This does not resolve O-R3-1 below.
+
+### Internal entry points and resource envelope
+
+`NewAccounted(policy.Plan) (Engine, error)` and `New` share the native lifecycle.
+The implemented call-scoped entry points are:
+
+```go
+func (e Engine) SearchOffer(now Tick, a SearchAttempt) (Offer, error)
+func (e Engine) DeliveryOffer(now Tick, d DeliveryCandidate) (Offer, error)
+func (e Engine) ReserveNotifyAccounted(now Tick, m policy.Metadata, raw []byte) (NotifyOffer, error)
+func (e Engine) DispatchNotifyOffer(now Tick, o NotifyOffer) error
+func (e Engine) ObserveAttemptStarted(now Tick, g Grant, actualAt Tick) error
+func (e Engine) ObserveAttemptClosure(now Tick, g Grant) error
+```
+
+These are Engine methods. Offer/NotifyOffer expose `Grant() Grant`; no public
+constructor accepts arbitrary work, endpoint, payload or lease. ObserveOutcome,
+ReturnTX, Teardown, ResolveDelivery and Notify counterparts retain their native
+signatures and apply the same accounted hooks through legacy entry points.
+Private Wake primitives cover admission per sequence and reservation per 102-byte
+send, without scheduler/cooldown or operational handoff. Bank's full accounting
+API is documented in [ratelimit](../ratelimit/README.md).
+
+Sc/Sg denote configured Search client/global rates, Rd/Rg Response device/global
+rates, including bursts. Pre Search/Wake uses 2Sc/2Sg; pre Query/Notify uses
+2Rd/2Rg in separate role pools;
+semantic Search Sc/Sg, Response/Notify Rd/Rg separately, WoL client/global/device.
+Egress Rg is global and shared; Rd bounds client/device/two multicast scopes.
+Search pays once per physical multicast, Response once per endpoint union,
+Notify once per announcement, WoL once per standard send. Admission is never
+refunded. Reservation/refund is independent of existing Q/P/E and P7-R budgets.
+Full never evicts live debt, pins, membership or history; rate denial never
+reopens a terminal Response endpoint or renews a Search deadline.
+
+Verified allowance breakdown: client/device 156672, globals 264, ledger/binding 16384,
+subscriber pins 16384, direct indices 20992, root 1024 B: delta 211720 B.
+Actual backing plus root 211328 B; real root 632<=1024 B. Scoped cumulative resident
+40192552<=45694976 B, runtime scratch 5066752<=8388608 B,
+total 45259304<=54083584 B. The transaction block's conservative 1944<=2048 B
+estimate is supported by Claude's independent 1928 B check: helper F2 frame 176 B
+within its 192 B allowance, with the prior 1240+512 domains reused, not remeasured.
+No allowance grows; no new raw copy or duplication of External48Q is introduced.
+Capacity, occupancy, backing allocation and conditional caller retention are
+distinct; startup, GC/allocator overhead, heap peaks and RSS are outside these bounds.
+K32, 8610816 primitives, 269088 quanta and Wake 6272 visits remain structural
+quiescent bounds, excluding external waits and without a latency guarantee.
+
+### Binding follow-up before the M2.6 binder
+
+**O-R3-1 remains open.** An authentic Started after the first fence but within
+the deadline can latch irreversible fault without consuming escrow. A later
+NotSent can refund the ledger with no correction. No new authority survives
+the fault, but prudential settlement is not aligned with the F2 deadline path.
+Before authorizing its operational binder, M2.6 MUST align all pertinent
+fence-incompatible attestation paths: retain accounting evidence without
+validating illicit timestamps, prevent incompatible refund and preserve one-use
+correction, reconciliation, ownership and existing bounds. This closure makes
+no claim that the behavior is fixed and implements no remediation.
+
+**M24-R2-02 / O-R3-2:** retirement intentionally drops bounded historical facts.
+A stale Grant gives no new authority or credit; a late event may not be recognized
+as a historical contradiction. Native NotSent may be recorded after retirement
+with fault already latched, without refund, Active or history (O-R3-2).
+M2.6/M3 MUST preserve ownership and coherent attestations until reconciliation,
+evaluate an explicit Stale result without authority, and define the binder's
+late-event contract. No unbounded historical detection, tombstone or additional
+registry is approved by this document.
+
+M2.6 also requires ClaimOnce over the same authentic immutable lease/wire/endpoint
+association (NR-02), no re-pairing or authority from hash, one operational Q,
+bounded registry with all coordinator resources recounted, and coordinated
+RetryAt/Wake. Drain Runnable at a fixed Tick; ResponseWork alone is no promise
+of a new ticket. No operational ClaimOnce/binder is implemented now.
+M2.7 retains O3 (extend accounted fuzz beyond Search), prior copyConfig/raw-copy
+and oracle/probe consolidation backlog. M3 must attest real Started/outcome/
+return/fence and Linux origin/binding. M5 must calibrate rates, starvation,
+ThinQ/DIAL compatibility and Raspberry Pi memory/performance.
+
+### M2.4 closure and review provenance
+
+Implementation commit `67ab6318ec47c77b8e122a94014c1333fa199bdd`: Codex implemented
+M2.4; Claude independently reviewed this milestone through R3. M24-R-01 bridge
+and M24-R-02 first-fence findings are resolved; M24-R-03 rational oracle is
+permanent; M24-R2-01 deadline inconsistency is resolved by F2 and confirmed R3.
+R3 concluded GO with zero Blocker/Major/Minor and the two observations above.
+M24-R2-02 is an accepted future obligation. No general governance change follows.
