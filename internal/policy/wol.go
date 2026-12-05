@@ -2,6 +2,7 @@ package policy
 
 import (
 	"net/netip"
+	"time"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/config"
 	"github.com/dcerbino-golib/cerbix-relay/internal/wol"
@@ -89,4 +90,21 @@ func (p Plan) PrepareWoL(w WakeCandidate) (PreparedWake, error) {
 	i := p.state.cfg.Interfaces.Device
 	e := Endpoint{Side: DeviceSide, Interface: i.Name, SourceIP: i.Address, EphemeralSource: true, Destination: netip.AddrPortFrom(i.Broadcast, 9)}
 	return PreparedWake{&preparedWake{data, e, w.device}}, nil
+}
+
+// WakeParameters is a scalar snapshot of this Plan's owned configuration.
+// It grants no scheduling or transmission authority.
+type WakeParameters struct {
+	Enabled            bool
+	SendCount          int
+	Interval, Cooldown time.Duration
+	Queue              int
+}
+
+func (p Plan) WakeParameters() (WakeParameters, error) {
+	if p.state == nil {
+		return WakeParameters{}, deny(InvalidPlan)
+	}
+	c := p.state.cfg.WoL
+	return WakeParameters{c.Enabled, c.SendCount, c.SendInterval, c.Cooldown, p.state.cfg.Limits.WoLQueue}, nil
 }

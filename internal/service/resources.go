@@ -20,6 +20,7 @@ const (
 // InternalWire is ONE Q bank shared by Search and Response. ResponseSlabs also
 // includes the separately allocated bounded proof backings, once per origin.
 type CapacityBreakdown struct {
+	WakeSlabs, WakeControl                             int
 	Rate                                               RateCapacity
 	PendingSlabs, ResponseSlabs, Plan                  int
 	NotifySlabs, NotifyRegistry                        int
@@ -34,6 +35,7 @@ type CapacityBreakdown struct {
 // a heap measurement. External copies are unknown to this pure owner and are
 // deliberately reported only as capacity in CapacityBreakdown.
 type ResourceUsage struct {
+	Wake                                             WakeStatistics
 	Rate                                             r.Usage
 	AllocatedSlabs, ResponseProofBacking             int
 	SearchWire, ResponseWire, ResponseRaw            int
@@ -151,6 +153,38 @@ func (e Engine) Resources() (ResourceAccounting, error) {
 		}
 		c.ScratchUpper += 8192
 	}
+	wp, err := s.plan.WakeParameters()
+	if err != nil {
+		return ResourceAccounting{}, fail(Invalid)
+	}
+	c.WakeSlabs = 8 // integration pointer exists even when WoL is disabled
+	if !wp.Enabled {
+		c.ScopedResident, err = byteTerms([2]int{1, c.ScopedResident}, [2]int{1, 8})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+	}
+	if wp.Enabled {
+		l := min(wp.Queue, s.params.Devices)
+		c.WakeSlabs, err = byteTerms([2]int{1, 256}, [2]int{s.params.Devices, 16}, [2]int{l, 228})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		c.WakeControl, err = byteTerms([2]int{l, 24})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		external, err := byteTerms([2]int{s.params.SSDPQueue, max(s.params.DatagramBytes, 102)})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		c.ScopedResident, err = byteTerms([2]int{1, c.ScopedResident - c.ExternalPayload}, [2]int{1, external}, [2]int{1, c.WakeSlabs}, [2]int{1, c.WakeControl})
+		if err != nil {
+			return ResourceAccounting{}, err
+		}
+		c.ExternalPayload = external
+		c.ScratchUpper += 4096
+	}
 	u := ResourceUsage{AllocatedSlabs: c.PendingSlabs, SearchWire: s.wireBytes, Subscribers: s.subsUsed, Physicals: s.physUsed, Memberships: s.edgesUsed, WorkCredits: s.work}
 	if r := s.responses; r != nil {
 		// Only proof backings of occupied batches exist; all other Response
@@ -196,6 +230,15 @@ func (e Engine) Resources() (ResourceAccounting, error) {
 	if err != nil {
 		return ResourceAccounting{}, err
 	}
+	wakeAllocated := 8 // Engine's Wake pointer, even before lazy allocation.
+	if s.wake != nil {
+		wakeAllocated += 224 + 224*cap(s.wake.records) + 16*cap(s.wake.devices) + 4*cap(s.wake.indices)
+	}
+	u.AllocatedSlabs, err = byteTerms([2]int{1, u.AllocatedSlabs}, [2]int{1, wakeAllocated})
+	if err != nil {
+		return ResourceAccounting{}, err
+	}
+	u.Wake = e.WakeStatistics()
 	u.Notify = e.NotifyStatistics()
 	u.RetainedUpper, err = byteTerms([2]int{1, u.AllocatedSlabs}, [2]int{1, u.ResponseProofBacking}, [2]int{1, c.Plan}, [2]int{u.Subscribers, originAllowance}, [2]int{u.ResponseOrigins, originAllowance}, [2]int{1, u.ResponseRaw}, [2]int{1, u.SearchWire}, [2]int{1, u.ResponseWire})
 	if err != nil {

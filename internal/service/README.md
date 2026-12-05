@@ -661,3 +661,57 @@ and M24-R-02 first-fence findings are resolved; M24-R-03 rational oracle is
 permanent; M24-R2-01 deadline inconsistency is resolved by F2 and confirmed R3.
 R3 concluded GO with zero Blocker/Major/Minor and the two observations above.
 M24-R2-02 is an accepted future obligation. No general governance change follows.
+
+### Pure Wake scheduler (M2.5 candidate)
+
+`AdmitWake` requires `NewAccounted` and authentic metadata accepted by the same
+Plan's WoL policy. It owns one standard 102-byte wire per device sequence, accepts
+standard/ThinQ input through policy, and never retains input raw or policy objects.
+Only a published sequence consumes semantic admission; pre-admission is not refunded.
+There is no WoL coalescing or new client pin. Sequences are bounded by
+`L=min(wol_queue,D)`. The scheduler creates no socket, goroutine or timer.
+
+The fixed one-second validity allowance F is independent of minimum spacing I.
+The immutable exclusive sequence/attempt end is `t0+N*F+(N-1)*I`.
+NextWake consumes one configured slot only when the rate lease, reciprocal binding,
+identity and shared work credit commit together. Rate/Q/ledger denial terminates
+remaining slots, even on the first attempt. NotSent or cancellation does not
+restore a published slot. There is no retry or catch-up.
+
+The call order is NextWake, HandoffWake, then private WakeOffer acquisition.
+Handoff lends storage once; repeated Offer reads use the same association.
+Outcome, actual Started, Returned and Closure are independent attestations.
+Started and known outcomes anchor spacing/cooldown to actual time; NotSent anchors
+only the next Due to its first observation. Unknown Indeterminate stops remaining
+slots and may remain quarantined. The first fence supplies a prudential upper
+bound without inventing Started; an existing upper cooldown is never shortened.
+Authentic incompatible attempt evidence faults and is financially Spent without
+validating its timestamp. This new Wake rule does not remediate SSDP O-R3-1.
+
+Device debt survives sequence recycle. Busy persists while ownership or required
+facts remain. Post-handoff overflow faults without dropping reconciliation.
+IDs are owner/serial/slot authentic references; stale facts are harmless no-ops,
+not historical contradiction detection. Never/Live/Retired and reciprocal
+certificates protect the existing Bank/WorkBinding bridge; no new Bank is added.
+
+Wake credits use the existing shared work counter. Notify remains unchanged;
+Q across all operational senders, ClaimOnce and NR-02 remain M2.6 obligations.
+No Offer alone is sufficient operational authority. The future binder must keep
+lease, exact wire and endpoint privately paired, with one external payload per Q.
+ExternalPayload is `Q*max(B,102)` when WoL is enabled, replacing the existing term.
+
+Cleanup has one K=32 quantum and persistent Legacy/Notify/Wake turns, with the
+inner C2/C3 turn preserved. A Wake slot visit is O(1); a coalesced counted notice
+can rearm existing Legacy cleanup after a Wake credit return. Time certification
+never resets the cursor; callers drain Runnable at a fixed Tick. WakeWork can
+mean already-owned work, not a new Offer. Borrow/outcome/fence waits require
+external facts, not polling; isolated cooldown/refill does not schedule wakes.
+The architecture envelope is 17,221,761 primitives / 538,181 quantum after the
+last relevant fact at fixed Tick, with at most 6,336 Wake-view record visits.
+
+The candidate Wake allowance is `256+16D+(224+4+24)L <= 17408` resident bytes,
+including conditional future control handles, and 4096 scratch bytes. These are
+controlled-data envelopes, not RSS, physical heap or latency measurements.
+Runtime layout and proof diagnostics accompany the implementation report.
+M2.5 completion requires independent review. Calibration, transient denial,
+transport attestations and hardware interoperability remain M3/M5 work.

@@ -13,9 +13,13 @@ type Progress struct {
 	AwaitingOutcome bool
 	QueuedWork      bool
 	ResponseWork    bool
+	WakeWork        bool
 }
 
 func (s *pending) dirty() {
+	if s.fault {
+		s.wakeArm()
+	}
 	if s.fault && s.notify != nil {
 		s.notify.dirty()
 	}
@@ -133,16 +137,27 @@ func (e Engine) Advance(now Tick) (Progress, error) {
 	for n < CleanupQuantum {
 		legacy := s.sweep > 0 || (s.responses != nil && s.responses.sweep > 0)
 		notify := s.notify != nil && s.notify.sweep > 0
-		if !legacy && !notify {
+		wake := s.wake != nil && (s.wake.remaining > 0 || s.cleanupCtl&wakeNotice != 0)
+		chosen := -1
+		for j := 0; j < 3; j++ {
+			d := (int(s.cleanupCtl&3) + j) % 3
+			if (d == 0 && legacy) || (d == 1 && notify) || (d == 2 && wake) {
+				chosen = d
+				break
+			}
+		}
+		if chosen < 0 {
 			break
 		}
-		if notify && (s.notifyTurn || !legacy) {
-			s.notifyStep()
-			s.notifyTurn = false
-		} else {
+		switch chosen {
+		case 0:
 			s.legacyStep()
-			s.notifyTurn = true
+		case 1:
+			s.notifyStep()
+		case 2:
+			s.wakeStep()
 		}
+		s.cleanupCtl = (s.cleanupCtl &^ 3) | uint8((chosen+1)%3)
 		n++
 	}
 
@@ -174,7 +189,7 @@ func (s *pending) progress(steps int) Progress {
 	if s.notify != nil {
 		nr, nb = s.notify.sweep > 0, s.notify.pins > 0
 	}
-	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr || nr, BlockedTX: (s.rates != nil && s.rates.blocked > 0) || s.tx > 0 || s.unresolved > 0 || rb || nb, AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready}
+	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr || nr || (s.wake != nil && (s.wake.remaining > 0 || s.cleanupCtl&wakeNotice != 0)), BlockedTX: (s.rates != nil && s.rates.blocked > 0) || s.tx > 0 || s.unresolved > 0 || rb || nb || (s.wake != nil && s.wake.blocked > 0), AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready, WakeWork: s.cleanupCtl&wakeWork != 0}
 }
 
 // WakeView is a read-only scheduling snapshot at the last observed Tick. A
@@ -238,6 +253,14 @@ func (e Engine) Wake() (WakeView, error) {
 			}
 			if r.outcome == Accepted {
 				include(r.historyEnd)
+			}
+		}
+	}
+	if s.wake != nil {
+		v.Progress.WakeWork = false
+		for i := range s.wake.records {
+			if s.wakeCollect(&s.wake.records[i], include) {
+				v.Progress.WakeWork = true
 			}
 		}
 	}

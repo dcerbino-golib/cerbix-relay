@@ -101,7 +101,9 @@ type membership struct {
 type pending struct {
 	rates                         *rateState
 	notify                        *notifyState
-	notifyTurn, legacyTurn        bool
+	cleanupCtl                    uint8
+	legacyTurn                    bool
+	wake                          *wakeState
 	responses                     *responseState
 	plan                          policy.Plan
 	params                        policy.CorrelationParameters
@@ -206,6 +208,7 @@ func (e Engine) begin(now Tick) (*pending, error) {
 			s.notify.dirty()
 		}
 	}
+	s.wakeClock(now)
 	s.now = now
 	s.seq++
 	return s, nil
@@ -215,7 +218,7 @@ func (e Engine) begin(now Tick) (*pending, error) {
 // movement alone need not start a new sweep of empty, already reclaimed slabs.
 func (s *pending) hasResidents() bool {
 	return s.subsUsed != 0 || s.physUsed != 0 || s.edgesUsed != 0 ||
-		s.work != 0 || s.tx != 0 || s.unresolved != 0 ||
+		s.legacyWork() != 0 || s.tx != 0 || s.unresolved != 0 ||
 		(s.responses != nil && (s.responses.used != 0 || s.responses.borrowed != 0 || s.responses.jobs != 0))
 }
 

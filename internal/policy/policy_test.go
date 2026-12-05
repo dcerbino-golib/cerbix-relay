@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/config"
 	"github.com/dcerbino-golib/cerbix-relay/internal/preflight"
@@ -402,5 +403,25 @@ func TestWakeAccessorIndependenceAndZero(t *testing.T) {
 	p = compile(t, c)
 	if _, err = p.EvaluateWoL(meta(c, WakeIngress, 102), data[:]); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWakeParametersOwned(t *testing.T) {
+	c := fixture(t)
+	c.WoL.SendCount = 1
+	c.WoL.SendInterval = time.Millisecond
+	p := compile(t, c)
+	v, err := p.WakeParameters()
+	if err != nil || v.SendCount != 1 || v.Interval != time.Millisecond {
+		t.Fatal(v, err)
+	}
+	c.WoL.SendCount = 3
+	c.WoL.SendInterval = time.Second
+	again, _ := p.WakeParameters()
+	if v != again {
+		t.Fatal("caller mutation")
+	}
+	if _, err = (Plan{}).WakeParameters(); err == nil {
+		t.Fatal("zero plan")
 	}
 }

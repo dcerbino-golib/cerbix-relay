@@ -31,7 +31,7 @@ func TestResourceFormulasAndLayouts(t *testing.T) {
 			}
 		}
 	}
-	if unsafe.Sizeof(pending{}) != 352 || unsafe.Sizeof(responseState{}) != 344 || unsafe.Sizeof(subscriber{}) != 112 || unsafe.Sizeof(physical{}) != 200 || unsafe.Sizeof(membership{}) != 48 || unsafe.Sizeof(responseBatch{}) != 144 || unsafe.Sizeof(responseAssociation{})+unsafe.Sizeof(holdLink{}) != 64 || unsafe.Sizeof(responseEndpoint{}) != 48 || unsafe.Sizeof(delivery{}) != 688 {
+	if unsafe.Sizeof(pending{}) != 360 || unsafe.Sizeof(responseState{}) != 344 || unsafe.Sizeof(subscriber{}) != 112 || unsafe.Sizeof(physical{}) != 200 || unsafe.Sizeof(membership{}) != 48 || unsafe.Sizeof(responseBatch{}) != 144 || unsafe.Sizeof(responseAssociation{})+unsafe.Sizeof(holdLink{}) != 64 || unsafe.Sizeof(responseEndpoint{}) != 48 || unsafe.Sizeof(delivery{}) != 688 {
 		t.Fatal("accounted layout changed")
 	}
 	if unsafe.Sizeof(SearchAttempt{})+unsafe.Sizeof([]byte{}) != 48 || unsafe.Sizeof(DeliveryCandidate{})+unsafe.Sizeof([]byte{}) != 48 {
@@ -53,7 +53,7 @@ func TestResourceFormulasAndLayouts(t *testing.T) {
 func TestResourceUsageAndEmptyWake(t *testing.T) {
 	c, _, e := fixture(t, 1, 8, 8, 2)
 	initial, _ := e.Resources()
-	if initial.Usage.AllocatedSlabs != initial.Capacity.PendingSlabs+16+8 || initial.Usage.WorkCredits != 0 {
+	if initial.Usage.AllocatedSlabs != initial.Capacity.PendingSlabs+16+8+8 || initial.Usage.WorkCredits != 0 {
 		t.Fatal(initial)
 	}
 	legacy := e.Statistics().CapacityCharge

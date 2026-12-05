@@ -83,3 +83,7 @@ The implemented accessors are `Plan.RateParameters() (RateParameters, error)`,
 `service.NewAccounted` consumes these values from its own Plan, with no mutable
 Config attachment. D2, D8-R egress, D9-R capacity and D10-R outcome/accounting
 remain separate checks. M2.4 added no schema fields or policy authorization rule.
+
+`WakeParameters` returns only scalar values from the same immutable Plan:
+WoL enablement, configured count, minimum interval, cooldown and sequence queue.
+It creates no device reservation, cooldown state or permission to transmit.

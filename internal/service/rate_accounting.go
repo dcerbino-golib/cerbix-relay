@@ -205,6 +205,10 @@ func (s *pending) rateIndex(kind uint8, slot int32) *int32 {
 		a = s.rates.searches
 	case r.ResponseOutput:
 		a = s.rates.deliveries
+	case r.WakeOutput:
+		if s.wake != nil {
+			a = s.wake.indices
+		}
 	case r.NotifyOutput:
 		a = s.rates.notifies
 	}
@@ -222,6 +226,8 @@ func (s *pending) rateNative(w workBinding) bool {
 		return int(w.slot) < len(s.phys) && s.phys[w.slot].id != 0 && s.phys[w.slot].attempt == w.serial
 	case r.ResponseOutput:
 		return s.responses != nil && int(w.slot) < len(s.responses.tickets) && s.responses.tickets[w.slot].id == w.serial
+	case r.WakeOutput:
+		return s.wake != nil && int(w.slot) < len(s.wake.records) && s.wake.records[w.slot].id != 0 && s.wake.records[w.slot].attempt == w.serial
 	case r.NotifyOutput:
 		return s.notify != nil && int(w.slot) < len(s.notify.records) && s.notify.records[w.slot].serial == w.serial
 	}
@@ -231,6 +237,7 @@ func (s *pending) rateFault() error {
 	if !s.fault {
 		s.fault = true
 		s.dirty()
+		s.wakeArm()
 	}
 	return fail(Lifecycle)
 }
@@ -254,6 +261,10 @@ func (s *pending) rateCertificate(kind uint8, slot int32) (*int32, uint64, bool)
 	case r.ResponseOutput:
 		if s.responses != nil && int(slot) < len(s.responses.tickets) && s.responses.tickets[slot].id != 0 {
 			return &s.responses.tickets[slot].rateCookie, s.responses.tickets[slot].id, true
+		}
+	case r.WakeOutput:
+		if s.wake != nil && int(slot) < len(s.wake.records) && s.wake.records[slot].id != 0 {
+			return &s.wake.records[slot].certificate, s.wake.records[slot].attempt, true
 		}
 	case r.NotifyOutput:
 		if s.notify != nil && int(slot) < len(s.notify.records) && s.notify.records[slot].serial != 0 {
@@ -279,7 +290,7 @@ func (s *pending) rateLease(kind uint8, slot int32, serial uint64) (r.Lease, int
 		return r.Lease{}, -1, s.rateFault()
 	}
 	if *certificate == rateNever {
-		if *p != rateNever || r.OutputKind(kind) != r.SearchOutput || serial != 0 {
+		if *p != rateNever || (r.OutputKind(kind) != r.SearchOutput && r.OutputKind(kind) != r.WakeOutput) || serial != 0 {
 			return r.Lease{}, -1, s.rateFault()
 		}
 		return r.Lease{}, -1, nil
@@ -616,6 +627,13 @@ func (e Engine) ObserveAttemptStarted(now Tick, g Grant, at Tick) error {
 	if err != nil {
 		return err
 	}
+	if r.OutputKind(w.kind) == r.WakeOutput {
+		x, err := s.wakeGrantRef(w)
+		if err != nil {
+			return err
+		}
+		return s.wakeStarted(w.slot, x, at)
+	}
 	if at < 0 || at > now {
 		return fail(Invalid)
 	}
@@ -670,6 +688,13 @@ func (e Engine) ObserveAttemptClosure(now Tick, g Grant) error {
 	w, i, err := s.rateGrant(g)
 	if err != nil {
 		return err
+	}
+	if r.OutputKind(w.kind) == r.WakeOutput {
+		x, err := s.wakeGrantRef(w)
+		if err != nil {
+			return err
+		}
+		return s.wakeClosure(w.slot, x)
 	}
 	if err = s.rateApplyIndex(g.lease, i, r.NoFutureAttempt); err != nil {
 		return err

@@ -1170,3 +1170,245 @@ func TestDeadlineFixReturnedBeforeAttestation(t *testing.T) {
 		}
 	}
 }
+
+func TestWakeReciprocalBridgeMissingIndex(t *testing.T) {
+	_, e, m, raw := wakeFixture(t, 1, 1, 4, 1)
+	wakeAdmit(t, e, 0, m, raw)
+	a, o := wakeHand(t, e, 0)
+	before := e.WakeStatistics()
+	i := e.state.rates.bank.Index(o.Grant().lease)
+	if i < 0 || e.state.rates.bindings[i].serial != a.key.serial {
+		t.Fatal("bridge")
+	}
+	// Fault injection changes bookkeeping, never fabricates an authentic handle.
+	e.state.wake.indices[a.key.slot] = rateNever
+	if err := e.ReturnWakeTX(0, a); err == nil || !e.Statistics().Faulted {
+		t.Fatal("missing index")
+	}
+	if e.WakeStatistics() != before || e.state.work != 1 {
+		t.Fatal("partial return")
+	}
+	if err := e.TeardownWake(0, a); err != nil {
+		t.Fatal("certificate reconciliation", err)
+	}
+	wakeDrain(t, e, 0)
+	if e.WakeStatistics().Sequences != 0 {
+		t.Fatal(e.WakeStatistics())
+	}
+}
+func TestWakeCopiedOwnerAndCrossGrant(t *testing.T) {
+	_, e, m, raw := wakeFixture(t, 1, 1, 4, 1)
+	wakeAdmit(t, e, 0, m, raw)
+	a, o := wakeHand(t, e, 0)
+	clone := e
+	_, foreign, _, _ := wakeFixture(t, 1, 1, 4, 1)
+	if _, err := foreign.WakeOffer(0, a); err == nil {
+		t.Fatal("foreign native")
+	}
+	if err := foreign.ObserveAttemptStarted(0, o.Grant(), 0); err == nil {
+		t.Fatal("foreign grant")
+	}
+	if err := clone.ObserveAttemptStarted(0, o.Grant(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ObserveWakeOutcome(0, a, SendOutcome{0, FailedSend, true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := clone.ReturnWakeTX(0, a); err != nil {
+		t.Fatal(err)
+	}
+	wakeDrain(t, e, 0)
+	if e.state.work != 0 {
+		t.Fatal("alias ownership")
+	}
+}
+
+// Read-only test introspection snapshots all scalar Bank state, including every
+// bucket and ledger field, without forging or extracting opaque references.
+func wakeBankScalarSnapshot(b *r.Bank) []uint64 {
+	var out []uint64
+	var visit func(reflect.Value)
+	visit = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				visit(v.Field(i))
+			}
+		case reflect.Array, reflect.Slice:
+			out = append(out, uint64(v.Len()))
+			for i := 0; i < v.Len(); i++ {
+				visit(v.Index(i))
+			}
+		case reflect.Bool:
+			if v.Bool() {
+				out = append(out, 1)
+			} else {
+				out = append(out, 0)
+			}
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			out = append(out, uint64(v.Int()))
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			out = append(out, v.Uint())
+		default:
+			panic("unexpected Bank scalar snapshot kind")
+		}
+	}
+	visit(reflect.ValueOf(b).Elem().Field(0).Elem())
+	return out
+}
+func TestWakeGrantDeviceAuthenticationMatrix(t *testing.T) {
+	for _, entry := range []string{"started", "closure"} {
+		for _, stage := range []string{"fresh", "unknown", "returned", "started", "outcome"} {
+			for _, alreadyFaulted := range []bool{false, true} {
+				for _, injection := range []string{"other-device", "out-of-range", "backlink", "zero-device-ref", "foreign-device-ref", "certificate", "binding"} {
+					t.Run(fmt.Sprint(entry, "/", stage, "/", alreadyFaulted, "/", injection), func(t *testing.T) {
+						_, e, m, raw := wakeFixture(t, 3, 200, 4, 2)
+						wakeAdmit(t, e, 0, m, raw)
+						a, o := wakeHand(t, e, 0)
+						switch stage {
+						case "unknown":
+							if err := e.ObserveWakeOutcome(0, a, SendOutcome{Kind: Indeterminate}); err != nil {
+								t.Fatal(err)
+							}
+						case "returned":
+							if err := e.ReturnWakeTX(0, a); err != nil {
+								t.Fatal(err)
+							}
+						case "started":
+							if err := e.ObserveAttemptStarted(0, o.Grant(), 0); err != nil {
+								t.Fatal(err)
+							}
+						case "outcome":
+							if err := e.ObserveWakeOutcome(0, a, SendOutcome{0, Accepted, true}); err != nil {
+								t.Fatal(err)
+							}
+						}
+						s := e.state
+						x := &s.wake.records[a.key.slot]
+						original := *x
+						devicesOriginal := append([]wakeDevice(nil), s.wake.devices...)
+						bindingsOriginal := append([]workBinding(nil), s.rates.bindings...)
+						if alreadyFaulted {
+							s.rateFault()
+						} // explicit fault-latch injection; not a new capability
+						switch injection {
+						case "other-device":
+							x.deviceIndex = 1
+						case "out-of-range":
+							x.deviceIndex = 200
+						case "backlink":
+							s.wake.devices[0].slot = 1
+						case "zero-device-ref":
+							x.device = policy.DeviceRef{}
+						case "foreign-device-ref":
+							_, foreign, _, _ := wakeFixture(t, 1, 1, 4, 1)
+							x.device = foreign.state.plan.Devices()[0]
+						case "certificate":
+							x.certificate = rateNever
+						case "binding":
+							s.rates.bindings[x.certificate].serial++
+						}
+						_, _ = s.rates.bank.Usage(2) // align observed clock before the read-only snapshot
+						bank := wakeBankScalarSnapshot(s.rates.bank)
+						native := *x
+						devices := append([]wakeDevice(nil), s.wake.devices...)
+						bindings := append([]workBinding(nil), s.rates.bindings...)
+						work := s.work
+						credits := s.wake.credits
+						blocked := s.wake.blocked
+						for duplicate := 0; duplicate < 2; duplicate++ {
+							var err error
+							func() {
+								defer func() {
+									if p := recover(); p != nil {
+										t.Fatalf("panic before authentication: %v", p)
+									}
+								}()
+								g := o.Grant()
+								if entry == "started" {
+									err = e.ObserveAttemptStarted(2, g, 0)
+								} else {
+									err = e.ObserveAttemptClosure(2, g)
+								}
+							}()
+							if err == nil || !s.fault {
+								t.Fatal("structural incoherence accepted", err)
+							}
+							if !reflect.DeepEqual(bank, wakeBankScalarSnapshot(s.rates.bank)) || *x != native || !reflect.DeepEqual(devices, s.wake.devices) || !reflect.DeepEqual(bindings, s.rates.bindings) {
+								t.Fatal("financial/native/debt mutation before authentication")
+							}
+							if s.work != work || s.wake.credits != credits || s.wake.blocked != blocked {
+								t.Fatal("ownership/Q changed")
+							}
+						}
+						if _, err := e.NextWake(2); err == nil {
+							t.Fatal("authority after fault")
+						}
+						// Device association remains unauthenticated even after fault: neither
+						// a claimed return nor teardown may discard the borrowed parent.
+						if injection != "certificate" && injection != "binding" {
+							if err := e.ReturnWakeTX(2, a); err == nil {
+								t.Fatal("return accepted without association")
+							}
+							if err := e.TeardownWake(2, a); err == nil {
+								t.Fatal("teardown accepted without association")
+							}
+							if !reflect.DeepEqual(bank, wakeBankScalarSnapshot(s.rates.bank)) || *x != native || s.work != work {
+								t.Fatal("lost ownership while incoherent")
+							}
+						}
+						// No automatic repair: restoring only the injected metadata is a TEST action.
+						// It demonstrates existing reconciliation when authentic proof is sufficient.
+						*x = original
+						copy(s.wake.devices, devicesOriginal)
+						copy(s.rates.bindings, bindingsOriginal)
+						if err := e.TeardownWake(2, a); err != nil {
+							t.Fatal("reconciliation", err)
+						}
+						wakeDrain(t, e, 2)
+						if s.work != 0 || s.wake.credits != 0 || s.wake.used != 0 || !s.fault {
+							t.Fatal("lost reconciliation or reactivated owner")
+						}
+					})
+				}
+			}
+		}
+	}
+}
+func TestWakeGrantAuthenticCopiesForeignAndStale(t *testing.T) {
+	for _, entry := range []string{"started", "closure"} {
+		t.Run(entry, func(t *testing.T) {
+			_, e, m, raw := wakeFixture(t, 1, 1, 4, 1)
+			wakeAdmit(t, e, 0, m, raw)
+			a, o := wakeHand(t, e, 0)
+			clone := e
+			g := o.Grant()
+			_, foreign, _, _ := wakeFixture(t, 1, 1, 4, 1)
+			call := func(target Engine, grant Grant) error {
+				if entry == "started" {
+					return target.ObserveAttemptStarted(0, grant, 0)
+				}
+				return target.ObserveAttemptClosure(0, grant)
+			}
+			if call(foreign, g) == nil || foreign.Statistics().Faulted {
+				t.Fatal("foreign grant handling")
+			}
+			if call(e, Grant{}) == nil || e.Statistics().Faulted {
+				t.Fatal("zero grant handling")
+			}
+			if err := call(clone, g); err != nil {
+				t.Fatal("authentic copy", err)
+			}
+			if err := e.ObserveWakeOutcome(0, a, SendOutcome{0, Accepted, true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.ReturnWakeTX(0, a); err != nil {
+				t.Fatal(err)
+			}
+			wakeDrain(t, e, 0)
+			if err := call(clone, g); err != nil || e.Statistics().Faulted || e.state.work != 0 {
+				t.Fatal("stale handling", err)
+			}
+		})
+	}
+}
