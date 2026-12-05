@@ -129,15 +129,19 @@ func (s *pending) cleanupOne() {
 // Advance executes at most K primitive steps. K is a quantum, NOT a limit on
 // Advance frequency. No real clock, sleep, goroutine or timer is involved.
 func (e Engine) Advance(now Tick) (Progress, error) {
+	return e.advanceBudget(now, CleanupQuantum)
+}
+
+func (e Engine) advanceBudget(now Tick, budget int) (Progress, error) {
 	s, err := e.begin(now)
 	if err != nil {
 		return Progress{}, err
 	}
 	n := 0
-	for n < CleanupQuantum {
+	for n < budget {
 		legacy := s.sweep > 0 || (s.responses != nil && s.responses.sweep > 0)
 		notify := s.notify != nil && s.notify.sweep > 0
-		wake := s.wake != nil && (s.wake.remaining > 0 || s.cleanupCtl&wakeNotice != 0)
+		wake := (s.wake != nil && s.wake.remaining > 0) || s.cleanupCtl&wakeNotice != 0
 		chosen := -1
 		for j := 0; j < 3; j++ {
 			d := (int(s.cleanupCtl&3) + j) % 3
@@ -189,7 +193,7 @@ func (s *pending) progress(steps int) Progress {
 	if s.notify != nil {
 		nr, nb = s.notify.sweep > 0, s.notify.pins > 0
 	}
-	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr || nr || (s.wake != nil && (s.wake.remaining > 0 || s.cleanupCtl&wakeNotice != 0)), BlockedTX: (s.rates != nil && s.rates.blocked > 0) || s.tx > 0 || s.unresolved > 0 || rb || nb || (s.wake != nil && s.wake.blocked > 0), AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready, WakeWork: s.cleanupCtl&wakeWork != 0}
+	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr || nr || ((s.wake != nil && s.wake.remaining > 0) || s.cleanupCtl&wakeNotice != 0), BlockedTX: (s.rates != nil && s.rates.blocked > 0) || s.tx > 0 || s.unresolved > 0 || rb || nb || (s.wake != nil && s.wake.blocked > 0), AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready, WakeWork: s.cleanupCtl&wakeWork != 0}
 }
 
 // WakeView is a read-only scheduling snapshot at the last observed Tick. A

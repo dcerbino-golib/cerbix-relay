@@ -4,7 +4,7 @@ Selective application-level SSDP and Wake-on-LAN relay between VLANs, written in
 
 **Early development: pure protocol, configuration, static policy and SSDP
 correlation, NOTIFY deduplication, temporal accounting and a pure Wake-on-LAN
-scheduler are implemented through M2.5.
+scheduler are composed by a bounded pure service coordinator through M2.6.
 There is no executable relay, CLI, running service, installation procedure or
 published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
@@ -38,8 +38,8 @@ no Raspberry Pi deployment or network validation of this Go relay is claimed.
 | `internal/ssdp` | Datagram framing, semantic validation, typed owned results, URL parsing/matching | Transport and deduplication; policy/egress and correlation are separate packages |
 | `internal/preflight` | Exact limits mapping, per-capability feasibility, joint coverage, fail-closed gate | Host readiness and operational runtime prerequisites |
 | `internal/policy` | Owned conjunctive policy, safe SSDP/WoL egress preparation, compact correlation provenance | Operational dispatch authorization |
-| `internal/service` | Pure SSDP pending, pre-seal coalescing, Accepted-only hold/correlation, endpoint fanout, NOTIFY-only deduplication, accounted rate integration, bounded WoL scheduling/cooldown and resource/wake views | Operational coordinator and UDP transport |
-| `internal/ratelimit` | Bounded fixed-point packet buckets, atomic escrow reservations, client pinning and settlement | Policy authority, operational ClaimOnce and transport attestations |
+| `internal/service` | Pure SSDP pending, pre-seal coalescing, Accepted-only hold/correlation, endpoint fanout, NOTIFY-only deduplication, accounted rate integration, bounded WoL scheduling/cooldown, ClaimOnce coordinator and resource/wake views | Linux UDP transport |
+| `internal/ratelimit` | Bounded fixed-point packet buckets, atomic escrow reservations, client pinning and settlement | Policy authority and transport attestations (ClaimOnce is in service) |
 
 Syntax, semantics, configuration validity, static feasibility, runtime
 authorization and service availability are different checks. None of the current
@@ -49,7 +49,8 @@ loading reads from a caller-owned reader; it does not inspect the host.
 M2.2 correlation and M2.3 NOTIFY deduplication are complete in the pure model.
 M2.3 implementation commit `ea881e2be3582545ea7e6c178afbd68e63624e53` passed
 independent review. NR-01's negative-path scratch premise is corrected additively;
-NR-02 is a binding M2.6 lease/wire/endpoint immutability and ClaimOnce requirement.
+NR-02 is the lease/wire/endpoint immutability and ClaimOnce requirement now
+implemented at the M2.6 pure coordinator boundary; M3 must preserve it in transport.
 The cache E is exclusively NOTIFY: no temporal cross-ingress Search/Response
 suppression or general EchoTx view; M2.2 identities/lifecycle remain authoritative.
 Operational anti-loop behavior and ThinQ/DIAL interoperability still require M3/M5.
@@ -57,10 +58,10 @@ Operational anti-loop behavior and ThinQ/DIAL interoperability still require M3/
 M2.4 implementation and independent review are complete at commit
 `67ab6318ec47c77b8e122a94014c1333fa199bdd`. Codex implemented this milestone;
 Claude independently reviewed it through R3 (zero Blocker, Major or Minor).
-M24-R-01, M24-R-02 and M24-R2-01 are resolved; the rational oracle is permanent. Two documented observations remain binding future work:
-settlement after an incompatible first fence, and late-event observability after
-retirement. Both are detailed in the [service contract](internal/service/README.md#binding-follow-up-before-the-m26-binder).
-An Offer/Grant is still insufficient for an operational attempt before M2.6.
+M24-R-01, M24-R-02 and M24-R2-01 are resolved; the rational oracle is permanent. Two observations were recorded: settlement after an incompatible first fence is
+now corrected in M2.6; late-event observability after retirement remains limited. Both are detailed in the [service contract](internal/service/README.md#binding-follow-up-before-the-m26-binder).
+An Offer/Grant alone is still insufficient: use the coordinator ClaimOnce boundary
+and truthful future transport attestations.
 
 M2.5 is complete in the pure model. One sequence per authorized device owns one
 standard 102-byte wire; standard/ThinQ ingress uses the existing policy and codec.
@@ -79,16 +80,17 @@ from passing current unit gates. This closure does not claim production readines
 
 Verified maxima are P=Wphysical=1024, D=64, J=65536, shared Q=128, H=128, R=256,
 E=4096 and unfinished Notify≤min(E,Q)≤128. The structural controlled resident
-envelope is 40,209,960 B within 45,694,976 B; runtime scratch is 5,070,848 B within
-8,388,608 B, totaling 45,280,808 B within 54,083,584 B. These assume one owner/Plan,
+envelope is 40,238,760 B within 45,694,976 B; runtime scratch is 5,074,944 B within
+8,388,608 B, totaling 45,313,704 B within 54,083,584 B. These assume one owner/Plan,
 a bounded future registry and one external payload copy plus a 48 B descriptor per
 shared Q credit (`Q*max(B,102)` external payload capacity when WoL is enabled).
 The M2.5 delta allowance is 17,408 B resident and 4,096 B scratch; these are
 allowances, not extra operational dispatch credits. Capacity, occupancy, backing
 allocation and conditional external retention are distinct; startup, allocator/runtime overhead and RSS are separate.
-One K32 cleanup quantum is shared; fixed-Tick quiescent cleanup is bounded by
-17,221,761 primitives (538,181 quanta), Wake by 6,336 records, excluding waits
-for external TX/outcome facts. No real-time latency or Raspberry Pi memory
+The coordinator uses at most31 Engine primitives plus one bounded registry event
+per K32 call. The prior17,221,761 bound applies to each Engine epoch; composed
+termination and public-event costs are documented in the service contract.
+Wake scans at most6,336 Engine records; external TX/outcome waits are separate. No real-time latency or Raspberry Pi memory
 measurement is claimed. See [service contracts](internal/service/README.md).
 
 The future single executable will separate protocols, policy, bounded state and
@@ -162,18 +164,21 @@ commands, evidence boundaries and future gates.
 |---|---|---|
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
-| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | In progress; M2.1–M2.5 completed; next M2.6 operational coordinator |
+| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | In progress; M2.1–M2.6 implemented; next M2.7 overall quality gate |
 | M3 | Linux transport and integration | Not started |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
 Go 1.26.0 is the verified minimum for the current pure components. M2 is not
-complete: operational coordination and the overall M2 quality gate remain future
-work. There is no production-ready relay; Linux ARM64 execution and hardware validation remain pending.
-M2.6 and M2.7 have not started; checkpoint D has not been proposed.
-M2.6 must implement ClaimOnce, NR-02 immutable operational binding, shared Q,
-bounded registry and Offer alias protection, and resolve SSDP O-R3-1 before the
-binder is authorized. Transport attestations and hardware calibration remain M3/M5.
+complete: the overall M2 quality gate remains future work. There is no production-ready relay; Linux ARM64 execution and hardware validation remain pending.
+M2.6 implements single-owner service composition with a Q-bounded registry and
+ClaimOnce. The coordinator privately authenticates native work, ledger, exact
+wire and endpoint; mutable Offer backing is not exposed. Started/outcome/return/
+closure remain distinct, and Shutdown preserves borrowed ownership. SSDP O-R3-1
+is resolved without changing Wake W7-R. Stale-after-retirement observations remain
+limited without tombstones. M2.7 and checkpoint D are not started/proposed.
+Linux binding, truthful attestations, privileges and hardware calibration remain
+M3/M4/M5 gates; no running relay or production readiness is claimed.
 
 Do not commit operational configurations, real network/device identifiers,
 credentials, captures or sensitive reports. Use synthetic fixtures; the private

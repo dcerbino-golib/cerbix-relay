@@ -1,7 +1,7 @@
 # Functional specification
 
-Status: accepted architecture with implemented M1 components and M2.1–M2.5 pure
-policy, SSDP correlation, NOTIFY deduplication, temporal accounting and WoL scheduling.
+Status: accepted architecture with implemented M1 components and M2.1–M2.6 pure
+policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition.
 No executable relay or network service is available. Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
@@ -224,7 +224,8 @@ deadline stricter than the reservation without renewing it, and respect global
 fault before any actual attempt. The structural feasibility 152+96=248≤256 B
 is not approval of a future M2.6 layout: all coordinator resources must be recounted.
 M2.6 acceptance must include negative mutation, re-pairing, replay, double ClaimOnce,
-fault and ownership-release tests. None of that operational binder is implemented here.
+fault and ownership-release tests. M2.6 now implements the pure coordinator/ClaimOnce boundary described below;
+transport behavior and attestations remain M3 work.
 
 ## 7. WoL formats, policy, and scheduling
 
@@ -349,7 +350,8 @@ Full ranges/defaults are in [configuration](configuration.md):
 Initial Search/Response rates, bursts, response budgets, queues/cache and WoL
 retry=0 are validated configuration data. The M2.4 catalog derives admission and
 egress scopes from those same immutable values, without schema additions.
-Operational Q, scheduling and shutdown integration remain future gates.
+M2.6 composes shared Q, scheduling and pure shutdown reconciliation; real
+transport integration remains a future gate.
 No missing value means unlimited.
 Static preflight requires at least one joint witness per active obligation; it
 does not guarantee runtime capacity, delivery or that every authorized endpoint
@@ -401,14 +403,12 @@ Resident post-refund contradictions record one unfunded correction, never debit
 unrelated buckets. Fault irreversibly revokes new authority; ownership and valid
 reconciliation persist. Accounting retirement does not imply premature storage release.
 
-**Binding M2.6 prerequisite (O-R3-1):** Started after the first fence but within
-the deadline currently may latch fault without consuming escrow; subsequent
-NotSent may refund with no correction. Fault prevents reuse, but this settlement
-is NOT aligned with the out-of-deadline F2 path. Before authorizing the operational
-binder, M2.6 MUST preserve the accounting evidence of authentic fence-incompatible
-attempts without validating illicit timestamps, prevent incompatible refund, and
-preserve one-use correction, reconciliation and bounds across pertinent ingress paths.
-This requirement is open; M2.4 closure does not claim it resolved.
+**M2.6 O-R3-1 resolution:** authentic Started or OutcomeKnown incompatible with
+the first fence now preserves prudential Spent evidence before returning global
+fault, preventing subsequent NotSent refund. No invalid timestamp becomes Active,
+history or temporal authority. First-fence, same-Tick and one-use correction rules
+are preserved. This supersedes the earlier open M2.4 observation without changing
+Wake W7-R.
 
 M24-R2-02/O-R3-2: retired Grant facts can be stale/no-op, without new authority
 or credit. With fault already latched, native NotSent after retirement may be
@@ -416,7 +416,7 @@ recorded without refund, Active or history. M2.6/M3 MUST preserve ownership/fact
 coherence until reconciliation, evaluate explicit Stale and define late-event
 binding; no historical contradiction detection or extra tombstone is promised.
 NR-02, ClaimOnce, one operational Q, bounded registry/budget and coordinated
-RetryAt/Wake remain mandatory before transmission. See the
+RetryAt/Wake are composed by M2.6 below; M3 must preserve them before transmission. See the
 [service contract](../internal/service/README.md#binding-follow-up-before-the-m26-binder).
 
 Malformed or unauthorized inputs are dropped with bounded counters/logs.
@@ -487,3 +487,46 @@ are implemented; these remaining gates must stay visible.
   [ADR-0004](adr/ADR-0004-wol-thinq.md),
   [ADR-0006](adr/ADR-0006-security-firewall.md), and
   [ADR-0007](adr/ADR-0007-testing.md).
+
+## M2.6 service composition
+
+`service.NewCoordinator(Plan)` privately owns one accounted Engine and immutable
+Plan. All Search/Response/Notify/Wake outbound work uses a single bounded Q
+registry; Notify joins the same work-capacity checks, while E/history, logical
+P7-R witness costs and physical union costs retain their meanings.
+
+Acquisition yields opaque SendIntent identity only. ClaimOnce checks owner,
+generation, current native authority and reciprocal ledger binding, copies the
+exact private wire into an opaque Dispatch with immutable payload string and
+exclusive deadline. Its endpoint derives from the same private registry association,
+with no replaceable payload/endpoint fields. Dispatch is48 B, within external48Q. It accepts no substitute payload/endpoint/Offer. Copies
+cannot dispatch again. M3 must use Claim as the final serialized gate immediately before attempting
+that unchanged association and attest
+real Started, outcome, return and no-future-attempt facts separately. Claim is not
+a synthetic Started. M3 must enforce the deadline and origin/interface bindings.
+The pure coordinator opens no sockets and cannot prevent arbitrary sends by code
+outside the authorized API or revoke Go copies retained by an incorrect caller.
+
+Shutdown revokes only unclaimed associations and cancels future work. Claimed
+buffers remain borrowed until real reconciliation; unknown outcomes can remain
+quarantined after Returned until Closure. A retired SendIntent returns explicit
+Stale without authority/credit or historical contradiction detection. No tombstone,
+clock, goroutine, autonomous timer or retry is added. Value copies share one owner;
+concurrent use requires serialization by the future transport.
+
+Coordinator.Resources adds an explicit registry capacity128+224Q≤28800 B,
+within a32768 B component ceiling; actual ARM64 root72+record208Q is separately
+reported. The global45694976 B resident and8388608 B scratch limits are unchanged,
+as are all prior individual allowances. Conservative cumulative resident40238760 B,
+runtime scratch5074944 B and total45313704 B include a4096 B wrapper scratch
+allowance and preserve existing external payload/descriptor terms. Capacity,
+allocated backing, occupancy, caller retention, startup and RSS are distinct.
+
+Advance runs31 Engine primitives plus one bounded registry reconciliation event;
+the latter may call bounded O(R log R) native invalidation hooks. Engine O(1)
+cleanup is preserved. Persistent cursors and a registry pass after Engine sweep
+completion prevent stranded cancellation. The composed finite quiescence bound
+and source-level accounting are in the [service contract](../internal/service/README.md#m26-pure-service-coordinator).
+Drain Runnable at a fixed Tick; do not poll pins or assume ResponseWork promises
+a new ticket. With no runnable work, wait for a deadline or real external fact.
+M2.7 overall verification and M3/M4/M5 transport/deployment/device gates remain.

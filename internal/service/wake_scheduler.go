@@ -210,18 +210,10 @@ func (e Engine) AdmitWake(now Tick, m policy.Metadata, raw []byte) (WakeSequence
 	return WakeSequenceID{key{s, s.next, int32(slot)}}, nil
 }
 
-func (e Engine) NextWake(now Tick) (WakeAttempt, error) {
-	s, err := e.begin(now)
-	if err != nil {
-		return WakeAttempt{}, err
-	}
-	if s.rates == nil || s.fault {
-		return WakeAttempt{}, fail(Lifecycle)
-	}
+// nextWakeSlot is shared with the coordinator's registry-Full preflight:
+// denial terminates the same eligible sequence without publishing a reservation.
+func (s *pending) nextWakeSlot(now Tick) int {
 	w := s.wake
-	if w == nil {
-		return WakeAttempt{}, fail(Denied)
-	}
 	best := -1
 	for i := range w.records {
 		x := &w.records[i]
@@ -237,6 +229,22 @@ func (e Engine) NextWake(now Tick) (WakeAttempt, error) {
 			best = i
 		}
 	}
+	return best
+}
+
+func (e Engine) NextWake(now Tick) (WakeAttempt, error) {
+	s, err := e.begin(now)
+	if err != nil {
+		return WakeAttempt{}, err
+	}
+	if s.rates == nil || s.fault {
+		return WakeAttempt{}, fail(Lifecycle)
+	}
+	w := s.wake
+	if w == nil {
+		return WakeAttempt{}, fail(Denied)
+	}
+	best := s.nextWakeSlot(now)
 	if best < 0 {
 		return WakeAttempt{}, fail(Denied)
 	}
@@ -248,7 +256,7 @@ func (e Engine) NextWake(now Tick) (WakeAttempt, error) {
 		int(x.deviceIndex) >= len(w.devices) || w.devices[x.deviceIndex].slot != int32(best) || !s.plan.Owns(x.device) {
 		return WakeAttempt{}, s.rateFault()
 	}
-	if s.work >= s.params.SSDPQueue {
+	if s.workUsed() >= s.params.SSDPQueue {
 		x.flags |= wakeStop
 		s.wakeArm()
 		return WakeAttempt{}, fail(Full)
@@ -707,7 +715,7 @@ func (s *pending) wakeCollect(x *wakeRecord, include func(Tick)) bool {
 }
 func (s *pending) wakeStep() {
 	w := s.wake
-	if w.remaining == 0 {
+	if w == nil || w.remaining == 0 {
 		s.cleanupCtl &^= wakeNotice
 		if !s.fault && s.responses != nil && s.responses.used > 0 {
 			s.dirty()

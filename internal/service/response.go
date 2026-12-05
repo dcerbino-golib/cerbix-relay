@@ -249,7 +249,7 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 		}
 	}
 	// Active decisions cannot wait for Q. An in-flight-only endpoint may hold.
-	workAvailable := s.work < s.params.SSDPQueue
+	workAvailable := s.workUsed() < s.params.SSDPQueue
 	for si := range as {
 		a := &as[si]
 		if a.sub != 0 && !workAvailable && eps[a.endpoint].ready > 0 {

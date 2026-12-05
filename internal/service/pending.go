@@ -1,5 +1,5 @@
 // Package service contains pure, single-owner lifecycle components. It performs
-// no I/O and grants no operational dispatch permission.
+// no I/O. Coordinator claims bind authorized work to a future transport attempt.
 package service
 
 import (
@@ -25,14 +25,15 @@ const (
 	NotFirst
 	ExpiredTime
 	Lifecycle
+	Stale
 )
 
 // Error contains no input identifiers, payload, addresses or wrapped errors.
 type Error struct{ Code Code }
 
 func (e Error) Error() string {
-	names := [...]string{"unknown", "invalid", "clock", "overflow", "denied", "full", "reference", "transition", "order", "expired", "lifecycle"}
-	if e.Code < Invalid || e.Code > Lifecycle {
+	names := [...]string{"unknown", "invalid", "clock", "overflow", "denied", "full", "reference", "transition", "order", "expired", "lifecycle", "stale"}
+	if e.Code < Invalid || e.Code > Stale {
 		return "pending: unknown"
 	}
 	return "pending: " + names[e.Code]

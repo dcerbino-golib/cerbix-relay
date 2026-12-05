@@ -30,6 +30,8 @@ type rateState struct {
 	bindings                       []workBinding
 	searches, deliveries, notifies []int32
 	blocked                        int
+	// Coordinator-only Notify credits join the existing native work bank.
+	operationalNotify int
 }
 type Grant struct{ lease r.Lease }
 type Offer struct {
@@ -472,7 +474,8 @@ func (s *pending) rateDispatch(w workBinding) Tick {
 }
 
 // rateExpiredAttempt retains the financial evidence of an authentic attempted
-// send rejected by the native deadline. Fault alone would leave it refundable.
+// send rejected by the native deadline or first fence. Fault alone would leave
+// it refundable. Invalid temporal authority is never published.
 // Spent is accounting for the received attestation, not a synthetic Started or
 // Accepted. Keep the first fence/validated actualAt unchanged: this invalid
 // timestamp must never become temporal authority. Storage still requires return.
@@ -534,7 +537,7 @@ func (s *pending) rateOutcome(kind uint8, slot int32, serial uint64, o SendOutco
 		if i >= 0 {
 			w := s.rates.bindings[i]
 			if (w.flags&rateStarted != 0 && w.stamp != o.AttemptAt) || (w.flags&rateStarted == 0 && w.flags&rateClosed != 0 && o.AttemptAt > w.stamp) {
-				return s.rateFault()
+				return s.rateExpiredAttempt(kind, slot, serial)
 			}
 		}
 	}
@@ -662,7 +665,7 @@ func (e Engine) ObserveAttemptStarted(now Tick, g Grant, at Tick) error {
 		return s.rateExpiredAttempt(w.kind, w.slot, w.serial)
 	}
 	if w.flags&rateStarted == 0 && w.flags&rateClosed != 0 && at > w.stamp {
-		return s.rateAttemptContradiction(w.kind, w.slot, w.serial)
+		return s.rateExpiredAttempt(w.kind, w.slot, w.serial)
 	}
 	if err = s.rateApplyIndex(g.lease, i, r.Started); err != nil {
 		return err
@@ -829,4 +832,14 @@ func (s *pending) ratePreflightRevoke(kind uint8, slot int32, serial uint64) err
 		return s.rateFault()
 	}
 	return nil
+}
+
+// workUsed includes operational Notify borrows without a second Q bank. The
+// structural Engine leaves this mirror zero; only its private Coordinator owns it.
+func (s *pending) workUsed() int {
+	n := s.work
+	if s.rates != nil {
+		n += s.rates.operationalNotify
+	}
+	return n
 }

@@ -217,7 +217,7 @@ func (e Engine) Resources() (ResourceAccounting, error) {
 	}
 	rateAllocated := 8 // nil or non-nil rate pointer in the actual Engine root
 	if s.rates != nil {
-		rateAllocated, err = byteTerms([2]int{1, 632}, [2]int{s.params.PendingTotal + s.params.Devices, 144}, [2]int{11, 24}, [2]int{s.params.SSDPQueue, 128}, [2]int{s.params.PendingTotal, 16}, [2]int{cap(s.rates.searches) + cap(s.rates.deliveries) + cap(s.rates.notifies), 4})
+		rateAllocated, err = byteTerms([2]int{1, 640}, [2]int{s.params.PendingTotal + s.params.Devices, 144}, [2]int{11, 24}, [2]int{s.params.SSDPQueue, 128}, [2]int{s.params.PendingTotal, 16}, [2]int{cap(s.rates.searches) + cap(s.rates.deliveries) + cap(s.rates.notifies), 4})
 		if err != nil {
 			return ResourceAccounting{}, err
 		}

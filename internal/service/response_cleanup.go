@@ -290,7 +290,7 @@ func (s *pending) responseStep() {
 		if r.cursor > 0 { // repair one ancestor after a grant
 			r.repairPromotion(r.cursor)
 			r.cursor /= 2
-		} else if i := *r.promotionNode(1); !s.fault && i != 0 && s.work < s.params.SSDPQueue {
+		} else if i := *r.promotionNode(1); !s.fault && i != 0 && s.workUsed() < s.params.SSDPQueue {
 			b := &r.batches[i-1]
 			if b.dirty || s.now >= b.nextDeadline {
 				r.reconciling, r.scanRevision, r.scanDeadline = int(i)-1, b.revision, Tick(math.MaxInt64)

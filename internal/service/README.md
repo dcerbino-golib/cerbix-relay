@@ -662,7 +662,7 @@ permanent; M24-R2-01 deadline inconsistency is resolved by F2 and confirmed R3.
 R3 concluded GO with zero Blocker/Major/Minor and the two observations above.
 M24-R2-02 is an accepted future obligation. No general governance change follows.
 
-### Pure Wake scheduler (M2.5 candidate)
+### Pure Wake scheduler (M2.5 complete)
 
 `AdmitWake` requires `NewAccounted` and authentic metadata accepted by the same
 Plan's WoL policy. It owns one standard 102-byte wire per device sequence, accepts
@@ -713,5 +713,142 @@ The candidate Wake allowance is `256+16D+(224+4+24)L <= 17408` resident bytes,
 including conditional future control handles, and 4096 scratch bytes. These are
 controlled-data envelopes, not RSS, physical heap or latency measurements.
 Runtime layout and proof diagnostics accompany the implementation report.
-M2.5 completion requires independent review. Calibration, transient denial,
+M25C-F1 remediation was accepted by the owner on Codex verification; the added
+Claude R2 review was waived, not passed. Calibration, transient denial,
 transport attestations and hardware interoperability remain M3/M5 work.
+
+## M2.6: pure service coordinator
+
+This section supersedes earlier statements that operational composition is wholly
+future work. `NewCoordinator(Plan)` privately creates one accounted Engine. A
+Coordinator is single-owner and not concurrency-safe; value copies share that
+same owner. It creates no clock, timer, socket, goroutine or network activity.
+The low-level Engine remains available for component tests; it is not exposed
+through Coordinator and must not be used by a transport to bypass the binder.
+
+### Ingress and dispatch
+
+Use `AdmitSearch`, `ObserveResponse`, `Notify` and `AdmitWake` with explicit
+monotone Tick and transport-attested policy.Metadata. The coordinator does not
+invent origin, route, interface or endpoint evidence. The Plan remains the sole
+source of policy and configuration. Search coalescing, hold, fanout P7-R, NOTIFY
+history and Wake scheduling reuse their existing implementations.
+
+`NextSearch`, `NextResponse(now, physicalCapacity)` and `NextWake` acquire native
+work, its accounted handoff and a private registry entry in one owner call.
+`Notify` privately acquires a reservation and defers the history recheck/handoff
+to ClaimOnce. These calls return only an opaque `SendIntent`; no Offer, Grant,
+Engine or arbitrary payload/endpoint constructor crosses this boundary.
+
+`ClaimOnce(now, intent) (Dispatch, error)` validates owner, registry serial,
+native generation, reciprocal WorkBinding/lease and current logical authority.
+It returns an opaque48 B Dispatch with immutable payload string, intent identity
+and exclusive deadline. Endpoint is derived from the same private registry entry,
+not accepted from the caller. A copied intent cannot claim again. There is no API
+for substituting wire/endpoint or pairing an external Offer with an intent.
+NOTIFY wire is also checked against its native contextual key after provenance
+has been authenticated; the fingerprint remains a veto, not authority.
+
+Dispatch exposes `Payload() string`, `Endpoint() policy.Endpoint`, `Deadline() Tick`
+and `Intent() SendIntent`, not mutable authoritative backing or replaceable
+embedded fields. Endpoint is unavailable after registry retirement; no stale
+packet can read a new occupant's endpoint. M3 must use that SAME opaque association,
+send its bytes unchanged at most once, and not start at/after Deadline(). Claim
+must be the final serialized gate immediately before an actual attempt, respecting
+shutdown/fault. Byte conversion for a syscall belongs to bounded synchronous M3
+scratch, not a second retained Q-sized payload pool. Retain at most Q Dispatch
+values and release references after return; replace the call-scoped SendIntent
+with Dispatch on claim rather than retaining a second handle history. Ingress
+Admission/Searches receipts are call-scoped diagnostics, not another registry.
+Arbitrary sends or dishonest facts
+outside this API cannot be prevented by a pure package. The model cannot revoke
+Go copies or attest a real syscall. This implements the NR-02/ClaimOnce boundary;
+actual Linux binding/origin and truthful attestations remain M3 requirements.
+
+### Independent completion facts
+
+Report `Started(now, intent, actualAt)`, `Outcome(now, intent, SendOutcome)`,
+`Returned(now, intent)` and `Closure(now, intent)` independently. Claim is NOT
+Started. Accepted is not device delivery. Response Accepted only settles physical
+accounting; it cannot create correlation/history authority. Returned does not
+invent an outcome or fence. Unknown results can remain quarantined after return.
+For Response the coordinator separates outcome from ownership, then uses the
+existing native resolver when both permit resolution. Logical witness costs and
+physical union costs remain unchanged. No automatic retry is introduced.
+
+`Teardown` is an explicit transport attestation of final no-future-attempt and
+storage return; a missing outcome stays conservatively Indeterminate. It is not
+a generic cancellation signal. `CancelIntent` revokes only an unclaimed private
+association. Because no buffer has been exposed, that owner can prove NotSent
+without inventing a transport attempt. `Shutdown` prevents new claims, cancels
+requests and revokes such unclaimed work; it does not fabricate return/fence or
+outcome for claimed buffers. Keep reconciling claimed work after shutdown/fault.
+
+`ErrStale` explicitly reports a retired registry identity; it grants no authority
+or credit and does not detect historical contradictions. Zero/foreign references
+are Reference errors. Coherent resident duplicates remain idempotent. No tombstone
+is added; late-event observability limitations M24-R2-02/O-R3-2 remain normative.
+
+O-R3-1 is resolved for SSDP Started AND OutcomeKnown: authentic attempt evidence
+incompatible with the first fence now follows the prudential Spent path, just as
+deadline-incompatible evidence does. Fault alone is no longer the only effect;
+a subsequent NotSent cannot refund it. The resident registry keeps attempted
+evidence even if Returned allowed the financial lease to retire before the native
+outcome; in particular Response witnesses cannot then be refunded by NotSent.
+That evidence is dropped only at registry retirement, not kept as a tombstone.
+The timestamp is not published as temporal
+authority, and the first fence/same-Tick rules and one-use correction persist.
+Wake W7-R is preserved. M25C-F1 was accepted by the owner on Codex verification;
+the additional Claude R2 review was waived, not passed.
+
+### Shared capacity and progress
+
+One Q-sized operational registry serves all four outbound classes. Notify credits
+join native Search/Response/Wake work in `workUsed`; all admission, Response
+promotion and Wake reservation gates check that same total. Credits remain held
+until native ownership and accounting reconciliation permit retirement. There is
+no new independent dispatch bank. E/history capacity is not Q authority.
+
+`Advance` runs at most31 existing Engine cleanup primitives and one registry
+reconciliation event. Engine cleanup primitives remain O(1); registry events can
+invoke existing bounded public-event invalidation hooks O(R log R), separately
+from that primitive cost. Cursors persist. Completion of an Engine sweep arms a
+final registry pass so cancellation cannot strand an already visited association.
+Notify credit release uses the existing coalesced credit notice, even without a
+Wake slab. No new timer or polling is introduced. Drain Runnable at a FIXED Tick.
+Wake/Progress include pending registry reconciliation; ResponseWork and WakeWork
+can describe already-owned work, not an immediately obtainable send. With no
+runnable work, wait for the reported deadline or a real completion/ingress event.
+
+The Engine bound B=17221761 remains an Engine epoch bound, not an unchanged bound
+for the composed coordinator. At fixed Tick, at most Q unclaimed revocations and
+Q returned-credit notices can restart an Engine epoch; claimed pins cannot do so
+without external facts. A deliberately loose finite bound on composed calls is
+`(2Q+1)*ceil(B/31)+(2Q+2)*Q` (142807061 at Q128). Each call is bounded; this bound
+is a structural termination argument, not a latency or Raspberry Pi measurement.
+Wake still visits at most6336 Engine records plus constant registry state.
+
+### Resource accounting
+
+The new registry is charged separately; no existing individual allowance is
+increased or hidden in another component. ARM64 layout gates on both supported
+Go versions check record208 B, root72 B and SendIntent24 B. Exact backing is Q
+records; allocated registry=72+208Q, including its slice header in the root.
+Configured conservative registry capacity=128+224Q, at most28800 B, within the
+new component ceiling32768 B and the unchanged global resident limit45694976 B.
+Rate root adds one8 B Notify credit mirror within its existing1024 B allowance.
+No duplicate Plan, Bank, WorkBinding, descriptor48Q or payload allowance is added.
+The existing conditional future control terms are conservatively retained, not
+claimed as measured implementations. Coordinator.Resources separates this registry
+capacity/allocation, occupancy, Notify credits and combined work usage.
+
+The prior40209960 B resident envelope plus28800 B gives40238760 B. Runtime scratch
+is5070848+4096=5074944 B, total45313704 B within54083584 B. The4096 B wrapper
+allowance is separate from the existing component allowances; global scratch
+remains8388608 B. Runtime composition delegates to the existing allocation sites.
+Claim creates the one external immutable payload copy (string) and48 B descriptor
+already budgeted per Q. The private Notify backing is dropped on claim; its
+brief copy overlap is bounded by two datagrams and does not coexist with the
+maximum semantic/correlation graph. Other classes privately alias native wire
+until claim and expose only the immutable copy. Registry allocation is initialization state,
+not per-ingress growth. Startup, garbage, runtime overhead and RSS stay separate.
