@@ -4,7 +4,7 @@
 
 cerbix-relay è un relay applicativo selettivo SSDP e Wake-on-LAN fra VLAN.
 Modulo: github.com/dcerbino-golib/cerbix-relay.
-Repository previsto: https://github.com/dcerbino-golib/cerbix-relay.
+Repository pubblico: https://github.com/dcerbino-golib/cerbix-relay (remoto origin).
 Licenza: Apache License 2.0. Versionamento: Semantic Versioning.
 La prima release proposta è v0.1.0; non considerarla già pubblicata.
 
@@ -120,7 +120,9 @@ Usare staging esplicito dei soli file pubblici riesaminati; evitare git add .
 prima della revisione privacy. Controllare diff e indice. Non alterare modifiche
 del titolare. Non effettuare commit, push, tag, creazione remota o operazioni
 distruttive senza autorizzazione nel task corrente o precedente ancora valida.
-Non considerare il repository remoto già esistente.
+Il repository remoto è pubblico: ogni push pubblica immediatamente il contenuto.
+Eseguire la revisione privacy prima di ogni push; non riscrivere la storia
+pubblicata senza autorizzazione esplicita.
 
 Mantenere gli ADR in docs/adr come motivazione pubblica delle decisioni.
 AGENTS.md contiene istruzioni operative; personal-brain conserva stato e

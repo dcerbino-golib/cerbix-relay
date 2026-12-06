@@ -71,7 +71,8 @@ NR-02 is the lease/wire/endpoint immutability and ClaimOnce requirement now
 implemented at the M2.6 pure coordinator boundary; M3 must preserve it in transport.
 The cache E is exclusively NOTIFY: no temporal cross-ingress Search/Response
 suppression or general EchoTx view; M2.2 identities/lifecycle remain authoritative.
-Operational anti-loop behavior and ThinQ/DIAL interoperability still require M3/M5.
+M3 (Linux transport and integration) is complete; operational anti-loop behavior
+and real LG ThinQ/DIAL interoperability remain unverified until M5.
 
 M2.4 implementation and independent review are complete at commit
 `67ab6318ec47c77b8e122a94014c1333fa199bdd`. Codex implemented this milestone;
@@ -272,9 +273,9 @@ interoperability remain M5 gates; no production readiness is claimed.
 
 Do not commit operational configurations, real network/device identifiers,
 credentials, captures or sensitive reports. Use synthetic fixtures; the private
-Python proof of concept is not part of this repository. The intended remote
-repository is https://github.com/dcerbino-golib/cerbix-relay; creation/publication
-is a separate step, not assumed complete.
+Python proof of concept is not part of this repository. The public
+repository is https://github.com/dcerbino-golib/cerbix-relay. No release or tag
+has been published; v0.1.0 is proposed only after the M5 gates.
 
 ## License
 

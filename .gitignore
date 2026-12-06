@@ -20,6 +20,7 @@
 
 # Private copies; operational configuration belongs outside the checkout
 /.private/
+/config.json
 /configs/private/
 *.private.json
 *.local.json
