@@ -6,9 +6,10 @@ Selective application-level SSDP and Wake-on-LAN relay between VLANs, written in
 correlation, NOTIFY deduplication, temporal accounting and a pure Wake-on-LAN
 scheduler are composed by a bounded pure service coordinator; M2 is complete in
 the pure model and accepted by the owner (checkpoint D). M3.1 adds a Linux UDP
-datagram transport and M3.2 an internal runtime event loop connecting it to the
-Coordinator. There is no executable relay command, CLI, running service,
-installation procedure or published release.** The first proposed release is v0.1.0, using
+datagram transport, M3.2 an internal runtime event loop connecting it to the
+Coordinator, and M3.3 a first `cerbix-relay` executable. It is not production
+ready: there is no installation procedure, systemd unit, firewall integration or
+published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
 ## Purpose and boundaries
@@ -107,6 +108,7 @@ IP selectors, UUIDs, USNs and version declarations are not authentication.
 ## Repository layout
 
 ```text
+cmd/cerbix-relay/      executable: CLI, configuration check, signal handling
 internal/config/       strict JSON configuration
 internal/ssdp/         syntax, semantics, targets and LOCATION
 internal/wol/          Wake-on-LAN payload codec
@@ -121,8 +123,8 @@ docs/                  contracts and validation documentation
 docs/adr/              accepted decisions and their evolution
 ```
 
-The planned command and deployment directories are
-not created until needed. There are no systemd or firewall deployment templates.
+The deployment directory is not created until needed. There are no systemd or
+firewall deployment templates.
 
 ## Development and verification
 
@@ -138,7 +140,7 @@ configuration is required to develop or test. There are no external Go module
 dependencies. With a suitable already installed toolchain:
 
 ```sh
-gofmt -l internal
+gofmt -l cmd internal
 go vet ./...
 go test -count=1 ./...
 go test -race -count=1 ./...
@@ -153,6 +155,50 @@ maximum configurations, fuzz targets and allocation benchmarks. Unit/race tests,
 fuzz campaigns and benchmarks have run with Go 1.27.4; they do not prove all-input
 correctness or real-device compatibility. See [testing](docs/testing.md) for
 commands, evidence boundaries and future gates.
+
+## Executable (M3.3)
+
+`cerbix-relay` is a single foreground process. Active relaying requires Linux
+(the initial target is Linux ARM64). On other platforms, configuration checks
+work, but active execution fails explicitly without opening sockets.
+
+```sh
+go build -trimpath -o cerbix-relay ./cmd/cerbix-relay
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o cerbix-relay ./cmd/cerbix-relay
+go build -ldflags "-X main.version=vX.Y.Z" ./cmd/cerbix-relay   # version injection
+
+cerbix-relay --help
+cerbix-relay --version
+cerbix-relay --check-config --config /path/to/config.json
+cerbix-relay --config /path/to/config.json   # runs until SIGINT/SIGTERM
+```
+
+- **Version.** Without `-X main.version`, the version is `dev`, plus the VCS
+  revision recorded by the Go toolchain when available. No release has been
+  published.
+- **`--check-config`.** It runs the same static contracts as startup: strict
+  decoding, validation, the preflight gate, policy compilation and the socket
+  topology. It opens no socket and needs no privileges. It does not verify that
+  interfaces exist, kernel privileges or network interoperability. A valid inert
+  configuration (`{"schema_version": 1}`) is accepted.
+- **Diagnostics.** They show only a closed reason and a schema path, never
+  configuration values or argument contents.
+- **Logs.** Structured `log/slog` text goes to stderr, at the level set by
+  `logging.level`.
+- **Exit codes:**
+
+  | Code | Meaning |
+  |---|---|
+  | 0 | Help, version, valid check or orderly shutdown |
+  | 1 | Operational startup or runtime failure, including a Coordinator fault |
+  | 2 | Invalid arguments or configuration |
+
+- **Not provided:** daemonization, PID file, automatic restart and hot reload.
+
+`configs/example.json` is synthetic and uses documentation-range addresses. It is
+not a production configuration; keep real configurations outside the repository.
+Binding UDP port 9 for Wake ingress needs `CAP_NET_BIND_SERVICE` or a lowered
+`net.ipv4.ip_unprivileged_port_start`. The final privilege model is M4.
 
 ## Documentation
 
@@ -171,7 +217,7 @@ commands, evidence boundaries and future gates.
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
-| M3 | Linux transport and integration | In progress; M3.1 UDP transport accepted, M3.2 runtime loop implemented (pending owner acceptance) |
+| M3 | Linux transport and integration | In progress; M3.1 transport and M3.2 runtime accepted, M3.3 executable implemented (pending owner acceptance), M3.4 executable network integration next |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 

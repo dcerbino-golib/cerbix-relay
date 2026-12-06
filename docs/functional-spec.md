@@ -2,7 +2,7 @@
 
 Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
 policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
-the M3.1 Linux UDP datagram transport and the M3.2 runtime event loop. No executable relay command or network service is available yet. Operational integration and device validation below remain
+the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready, and executable-level network integration is M3.4. Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map

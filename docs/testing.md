@@ -8,7 +8,7 @@ Keychain or operational configuration is required.
 ## Local commands
 
 ```sh
-gofmt -l internal
+gofmt -l cmd internal
 go vet ./...
 go test -count=1 ./...
 go test -race -count=1 ./...
@@ -108,6 +108,22 @@ docker run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW \
 
 The same limits as for M3.1 apply: container kernel execution, not Raspberry Pi,
 real VLAN or device evidence.
+
+## Executable smoke tests (M3.3)
+
+`cmd/cerbix-relay` unit tests cover arguments, configuration errors, checks,
+exit codes, cancellation and safe diagnostics. They run on every platform.
+`cmd/cerbix-relay/testdata/smoke.sh` exercises the real Linux binary in a
+disposable container without network privileges. It covers help, version,
+valid, inert and invalid checks, argument errors, inert execution stopped by
+SIGTERM/SIGINT, and active startup failing on absent synthetic interfaces:
+
+```sh
+docker run --rm --network none -v "$PWD":/src:ro -v /path/to/bin:/t:ro \
+  alpine:3 sh /src/cmd/cerbix-relay/testdata/smoke.sh /t/cerbix-relay /src/configs
+```
+
+Executable-level SSDP/WoL network integration is M3.4.
 
 ## Future verification
 
