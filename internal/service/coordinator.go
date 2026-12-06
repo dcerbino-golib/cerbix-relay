@@ -758,6 +758,14 @@ func (c Coordinator) Advance(now Tick) (Progress, error) {
 	progress.Runnable = progress.Runnable || s.remaining > 0
 	return progress, nil
 }
+
+// Faulted reports the global fail-closed fault. It is a read-only observation:
+// it grants no authority, clears nothing and reads no Tick. A runtime uses it
+// to stop operational traffic and exit; a faulted Coordinator is never reused.
+func (c Coordinator) Faulted() bool {
+	return c.state != nil && c.state.engine.state != nil && c.state.engine.state.fault
+}
+
 func (c Coordinator) Wake() (WakeView, error) {
 	if c.state == nil {
 		return WakeView{}, fail(Invalid)

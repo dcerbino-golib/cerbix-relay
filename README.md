@@ -6,8 +6,9 @@ Selective application-level SSDP and Wake-on-LAN relay between VLANs, written in
 correlation, NOTIFY deduplication, temporal accounting and a pure Wake-on-LAN
 scheduler are composed by a bounded pure service coordinator; M2 is complete in
 the pure model and accepted by the owner (checkpoint D). M3.1 adds a Linux UDP
-datagram transport. There is no executable relay, CLI, running service, installation procedure or
-published release.** The first proposed release is v0.1.0, using
+datagram transport and M3.2 an internal runtime event loop connecting it to the
+Coordinator. There is no executable relay command, CLI, running service,
+installation procedure or published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
 ## Purpose and boundaries
@@ -41,7 +42,8 @@ no Raspberry Pi deployment or network validation of this Go relay is claimed.
 | `internal/policy` | Owned conjunctive policy, safe SSDP/WoL egress preparation, compact correlation provenance | Operational dispatch authorization |
 | `internal/service` | Pure SSDP pending, pre-seal coalescing, Accepted-only hold/correlation, endpoint fanout, NOTIFY-only deduplication, accounted rate integration, bounded WoL scheduling/cooldown, ClaimOnce coordinator and resource/wake views | Linux UDP transport |
 | `internal/ratelimit` | Bounded fixed-point packet buckets, atomic escrow reservations, client pinning and settlement | Policy authority and transport attestations (ClaimOnce is in service) |
-| `internal/transport` | Linux IPv4 UDP socket topology, kernel-attested ingress metadata, nonblocking Dispatch send and outcome mapping | Event loop, Coordinator fact wiring, CLI (M3.2) |
+| `internal/transport` | Linux IPv4 UDP socket topology, kernel-attested ingress metadata, nonblocking Dispatch send and outcome mapping | Event loop and Coordinator facts (in `internal/relay`) |
+| `internal/relay` | Single-owner runtime loop: ingress routing, ClaimOnce/Send/facts, Wake-driven timer, shutdown and fault handling | CLI, systemd, privileges, firewall (M4) |
 
 Syntax, semantics, configuration validity, static feasibility, runtime
 authorization and service availability are different checks. Only `internal/transport`
@@ -113,6 +115,7 @@ internal/policy/       static authorization, egress and compact provenance
 internal/ratelimit/    pure temporal buckets, escrow and bounded ledger
 internal/service/      pure correlation, NOTIFY dedup, accounting and WoL scheduler
 internal/transport/    Linux UDP sockets, ingress metadata and Dispatch send
+internal/relay/        runtime owner loop connecting transport and Coordinator
 configs/example.json  synthetic example, not production configuration
 docs/                  contracts and validation documentation
 docs/adr/              accepted decisions and their evolution
@@ -168,7 +171,7 @@ commands, evidence boundaries and future gates.
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
-| M3 | Linux transport and integration | In progress; M3.1 UDP transport implemented, M3.2 event loop next |
+| M3 | Linux transport and integration | In progress; M3.1 UDP transport accepted, M3.2 runtime loop implemented (pending owner acceptance) |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 

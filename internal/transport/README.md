@@ -155,7 +155,7 @@ namespace: it creates veth pairs with documentation addresses, injects and
 captures real frames through `AF_PACKET` on the peers, and takes a link down
 to observe an attempted failure.
 
-M3.2 must provide:
+M3.2 provides these in [`internal/relay`](../relay/README.md):
 
 - the single owner loop: readers to Coordinator ingress, then
   `ClaimOnce`→`Send`→`Started`/`Outcome`/`Returned`/`Closure`;

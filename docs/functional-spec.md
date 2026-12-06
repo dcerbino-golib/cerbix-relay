@@ -2,7 +2,7 @@
 
 Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
 policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
-and the M3.1 Linux UDP datagram transport. No executable relay or network service is available yet. Operational integration and device validation below remain
+the M3.1 Linux UDP datagram transport and the M3.2 runtime event loop. No executable relay command or network service is available yet. Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map
@@ -15,8 +15,9 @@ future acceptance criteria; §6 defines deduplication, §7 defines WoL schedulin
 | WoL | [Exact payload codec](wol-validation.md), MAC policy, standard generation and bounded scheduler | Operational binding and transmission |
 | Static feasibility | [Preflight](preflight.md), joint witnesses and fail-closed gate | Application integration and runtime prerequisites |
 | Static policy/egress | Owned conjunctive selectors, validated filtered output, compact provenance | Operational dispatch authority |
-| SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, accounted admission/reservation, Coordinator/ClaimOnce and resource/Wake views | Owner event loop (M3.2) |
-| Transport | [Linux UDP sockets](../internal/transport/README.md), attested ingress metadata, Dispatch send and outcome mapping | Event loop wiring, Raspberry Pi validation |
+| SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, accounted admission/reservation, Coordinator/ClaimOnce and resource/Wake views | Raspberry Pi measurements |
+| Transport | [Linux UDP sockets](../internal/transport/README.md), attested ingress metadata, Dispatch send and outcome mapping | Raspberry Pi validation |
+| Runtime | [Single-owner loop](../internal/relay/README.md): ingress routing, ClaimOnce/Send/facts, Wake-driven timer, shutdown and fault handling | CLI, systemd, privileges, firewall (M4) |
 | Temporal accounting | Bounded packet buckets, escrow ledger and client pinning | Actual attempt attestations and ClaimOnce |
 
 Syntax acceptance, semantic validity, formal Config validity, static feasibility,
@@ -584,3 +585,25 @@ and no retry or routing fallback. This satisfies the transport parts of T3, T5,
 T6 and T7. The owner loop and the T1, T2, T4 and T8 wiring are M3.2. Details,
 options, privileges and resources are in the
 [transport contract](../internal/transport/README.md).
+
+## M3.2 runtime event loop
+
+`internal/relay` implements T1, T2, T4 and T8 and wires T3, T5–T7 and T9. It
+does this on top of the M2 Coordinator and the M3.1 transport, without new policy,
+correlation, accounting or scheduling.
+
+- **Ownership.** One owner goroutine performs all Coordinator calls, Send and Close.
+- **Readers.** There is one reader per ingress socket, at most four. Each hands off
+  one borrowed datagram on an unbuffered channel and waits for the owner's release
+  before receiving again. The backlog stays in the kernel socket buffer.
+- **Dispatch.** Each dispatch is ClaimOnce → one Send (deadline sampled before
+  the syscall) → Started (only on an attempt, authentic sample) → Outcome →
+  Closure → Returned, with Teardown only when Returned cannot be attested.
+- **Timing.** Advance is drained at a fixed Tick. Outbound classes are served
+  round-robin. One timer is armed from `Wake()`, and there is no polling.
+- **Faults.** Global faults (observed with the read-only `Coordinator.Faulted`),
+  clock regression and reader failures stop traffic. Shutdown still reconciles,
+  and the process exits non-zero.
+- **Inert configuration.** It opens nothing.
+
+Details and resource bounds are in the [runtime contract](../internal/relay/README.md).

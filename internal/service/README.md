@@ -879,3 +879,11 @@ It is never promoted to valid time. Reconciliation through Teardown/Closure rema
 
 M27-F2 (one honest late attempt fail-closes the daemon) is consistent with the
 approved fail-closed model and is an M3 design obligation, not an M2 defect.
+
+## M3.2: read-only fault observation
+
+`Coordinator.Faulted()` reports the global fail-closed fault. It reads only
+the existing flag, grants no authority, advances no Tick and cannot clear a
+fault. Before it existed, a runtime could infer a fault only from ambiguous
+`Lifecycle` errors. The runtime (`internal/relay`) uses it to stop operational
+traffic, reconcile and exit non-zero. No other service contract changed.

@@ -91,6 +91,24 @@ That evidence is Linux kernel execution in a container, not a Raspberry Pi, a
 real VLAN or a device test. The race detector cannot run on a cross-compiled
 `CGO_ENABLED=0` binary; the portable transport tests run with `-race` on macOS.
 
+## Linux runtime tests (M3.2)
+
+`internal/relay` portable tests use a fake clock, fake sockets and the real
+Coordinator. The end-to-end test in `relay_linux_test.go` requires
+`CERBIX_RELAY_NETTEST=1`. It runs `Run` with real sockets inside the disposable
+namespace prepared by `internal/relay/testdata/netns.sh`. It exercises the
+Search→Response, Notify and Wake paths, checks that unauthorized traffic
+produces no egress, and verifies shutdown without descriptor or goroutine leaks:
+
+```sh
+docker run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW \
+  -v "$PWD":/src:ro -v /path/to/bin:/t:ro -w /src/internal/relay \
+  alpine:3 sh /src/internal/relay/testdata/netns.sh /t/relay.test
+```
+
+The same limits as for M3.1 apply: container kernel execution, not Raspberry Pi,
+real VLAN or device evidence.
+
 ## Future verification
 
 Stateful components need fake clocks, cancellation and bounded queues/timers.

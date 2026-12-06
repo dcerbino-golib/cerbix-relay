@@ -337,3 +337,17 @@ func TestCoordinatorPreClaimAttemptCorrectionOneUse(t *testing.T) {
 		}
 	}
 }
+
+func TestCoordinatorFaultedObservation(t *testing.T) {
+	if (Coordinator{}).Faulted() {
+		t.Fatal("zero coordinator reported a fault")
+	}
+	_, c := composed(t, 4, 1)
+	if c.Faulted() {
+		t.Fatal("fresh coordinator faulted")
+	}
+	c.state.engine.state.rateFault()
+	if !c.Faulted() || !c.state.engine.Statistics().Faulted {
+		t.Fatal("fault not observed")
+	}
+}
