@@ -529,4 +529,41 @@ completion prevent stranded cancellation. The composed finite quiescence bound
 and source-level accounting are in the [service contract](../internal/service/README.md#m26-pure-service-coordinator).
 Drain Runnable at a fixed Tick; do not poll pins or assume ResponseWork promises
 a new ticket. With no runnable work, wait for a deadline or real external fact.
-M2.7 overall verification and M3/M4/M5 transport/deployment/device gates remain.
+M2.7 verification and M3 obligations follow; M3/M4/M5 gates remain.
+
+## M2.7 final M2 gate and M3 transport obligations
+
+M2.7 remediated M27-F1: acquisition reclaims completed registry records before
+returning Full, so delayed retirement no longer denies Wake or Notify with a free Q
+credit. It also remediated M27-F3: attempts timestamped before the ClaimOnce Tick are
+rejected prudentially, without refund. Details are in the
+[service contract](../internal/service/README.md#m27-final-m2-gate-remediation).
+M2 is technically complete in the pure model, pending owner acceptance. M3 must satisfy:
+
+- **T1** A single goroutine owns the Coordinator; all ingress, Claim, facts and
+  `Advance` are serialized through it.
+- **T2** Monotonic time only (`time.Since(start)` in ns), never wall time. Clock
+  regression is an internal error. Timestamps are never falsified, clamped or backdated.
+- **T3** Nonblocking UDP sends. Sample the Tick immediately before the attempt, in
+  the same serialized step as ClaimOnce, and check the exclusive deadline there:
+  if Tick ≥ `Deadline()`, do not attempt.
+- **T4** Attest NotSent only when no attempt occurred and none can occur later.
+  Otherwise attest `Started` with the authentic sample. Linux scheduling stalls cannot
+  be ruled out absolutely. A genuinely late attempt is reported truthfully and
+  keeps the conservative fault behavior (M27-F2).
+- **T5** Explicit errno/outcome mapping: full write is Accepted; a definite pre-wire
+  error is FailedSend or NotSent per contract; an ambiguous result is Indeterminate.
+  Then attest Closure/Returned. Teardown applies only to abort or crash paths.
+- **T6** Authentic kernel ingress metadata: interface and destination from
+  IP_PKTINFO, truncation from MSG_TRUNC, local-origin detection and real-MTU capacity.
+- **T7** Exact association: send `Payload()` unchanged to `Endpoint()` (destination,
+  source address/port and interface) read immediately after Claim. No re-routing or
+  default-route fallback.
+- **T8** Bounded progress: drain `Advance` at a fixed Tick and arm timers from
+  `Wake()` deadlines instead of polling. A global fault stops new I/O, reconciles
+  outstanding claims and exits non-zero for supervised restart. A faulted Coordinator
+  is never reused.
+- **T9** Transport code uses only `Coordinator` and never constructs an Engine.
+
+Performance work (registry rescan, per-claim copies, fanout cost, Wake Q reserve)
+is deferred until Raspberry Pi measurements. M3/M4/M5 gates remain.

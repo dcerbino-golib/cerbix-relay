@@ -4,7 +4,8 @@ Selective application-level SSDP and Wake-on-LAN relay between VLANs, written in
 
 **Early development: pure protocol, configuration, static policy and SSDP
 correlation, NOTIFY deduplication, temporal accounting and a pure Wake-on-LAN
-scheduler are composed by a bounded pure service coordinator through M2.6.
+scheduler are composed by a bounded pure service coordinator; M2 is technically
+complete in the pure model (M2.7), pending owner acceptance.
 There is no executable relay, CLI, running service, installation procedure or
 published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
@@ -164,19 +165,20 @@ commands, evidence boundaries and future gates.
 |---|---|---|
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
-| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | In progress; M2.1–M2.6 implemented; next M2.7 overall quality gate |
+| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Technically complete (M2.1–M2.7); pending owner acceptance |
 | M3 | Linux transport and integration | Not started |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
-Go 1.26.0 is the verified minimum for the current pure components. M2 is not
-complete: the overall M2 quality gate remains future work. There is no production-ready relay; Linux ARM64 execution and hardware validation remain pending.
+Go 1.26.0 is the verified minimum for the current pure components. The M2.7
+overall gate remediated M27-F1 and M27-F3; M3 transport obligations T1–T9 are in
+the [functional specification](docs/functional-spec.md#m27-final-m2-gate-and-m3-transport-obligations). There is no production-ready relay; Linux ARM64 execution and hardware validation remain pending.
 M2.6 implements single-owner service composition with a Q-bounded registry and
 ClaimOnce. The coordinator privately authenticates native work, ledger, exact
 wire and endpoint; mutable Offer backing is not exposed. Started/outcome/return/
 closure remain distinct, and Shutdown preserves borrowed ownership. SSDP O-R3-1
 is resolved without changing Wake W7-R. Stale-after-retirement observations remain
-limited without tombstones. M2.7 and checkpoint D are not started/proposed.
+limited without tombstones. Checkpoint D is not proposed.
 Linux binding, truthful attestations, privileges and hardware calibration remain
 M3/M4/M5 gates; no running relay or production readiness is claimed.
 

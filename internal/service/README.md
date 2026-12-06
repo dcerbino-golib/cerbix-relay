@@ -852,3 +852,30 @@ brief copy overlap is bounded by two datagrams and does not coexist with the
 maximum semantic/correlation graph. Other classes privately alias native wire
 until claim and expose only the immutable copy. Registry allocation is initialization state,
 not per-ingress growth. Startup, garbage, runtime overhead and RSS stay separate.
+
+## M2.7: final M2 gate remediation
+
+**M27-F1 (registry retirement lag).** Some native completions (for example a Wake
+recycled by its cleanup turn) release Q inside the Engine half of `Advance`, while
+the matching registry record used to wait for the cursor (up to Q calls). During
+that window an acquisition could report Full with a free Q credit, terminating a
+Wake sequence or rejecting a charged NOTIFY. Every acquisition (`NextSearch`,
+`NextResponse`, `NextWake`, `Notify`) now runs one bounded O(Q) pass of the existing
+`retire` path before deciding Full. It does not add a new completion predicate. Live,
+borrowed, quarantined or unreconciled records stay resident. Genuine saturation
+is unchanged: Full still terminates the remaining Wake sequence, and Notify still
+checks `workUsed` against Q. Draining `Advance` before acquisition is recommended
+but no longer required for correctness. The test oracle counts *live* records
+against `workUsed` (an independent class-specific predicate). It also requires that
+completed-resident records do not survive a drain. The original crasher is a
+permanent `FuzzCoordinatorLifecycle` seed, and Wake/Notify have deterministic regressions.
+
+**M27-F3 (attempt before claim).** ClaimOnce now retains its full claim Tick inside
+the existing 208 B record padding (layout unchanged). Authentic `Started` or known
+outcome evidence with `actualAt < claimTick` is contradictory transport evidence.
+It is retained financially through the prudential expired-attempt path (no refund,
+including after a prior NotSent, with one-use correction) and faults the coordinator.
+It is never promoted to valid time. Reconciliation through Teardown/Closure remains available.
+
+M27-F2 (one honest late attempt fail-closes the daemon) is consistent with the
+approved fail-closed model and is an M3 design obligation, not an M2 defect.
