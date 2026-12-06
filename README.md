@@ -7,9 +7,12 @@ correlation, NOTIFY deduplication, temporal accounting and a pure Wake-on-LAN
 scheduler are composed by a bounded pure service coordinator; M2 is complete in
 the pure model and accepted by the owner (checkpoint D). M3.1 adds a Linux UDP
 datagram transport, M3.2 an internal runtime event loop connecting it to the
-Coordinator, and M3.3 a first `cerbix-relay` executable. It is not production
-ready: there is no installation procedure, systemd unit, firewall integration or
-published release.** The first proposed release is v0.1.0, using
+Coordinator, and M3.3 a first `cerbix-relay` executable. M3.4 ran the executable
+against real packets in a disposable Linux namespace and measured a known load
+limitation (owner loop CPU saturation under SSDP Response fanout; see
+[testing](docs/testing.md#executable-integration-and-load-m34)). It is not
+production ready: there is no installation procedure, systemd unit, firewall
+integration or published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
 ## Purpose and boundaries
@@ -198,7 +201,11 @@ cerbix-relay --config /path/to/config.json   # runs until SIGINT/SIGTERM
 `configs/example.json` is synthetic and uses documentation-range addresses. It is
 not a production configuration; keep real configurations outside the repository.
 Binding UDP port 9 for Wake ingress needs `CAP_NET_BIND_SERVICE` or a lowered
-`net.ipv4.ip_unprivileged_port_start`. The final privilege model is M4.
+`net.ipv4.ip_unprivileged_port_start`. In the M3.4 disposable container (not the
+target kernel), a non-root process ran SSDP-only with no capabilities, failed to
+bind port 9 with exit code 1 when `ip_unprivileged_port_start=1024`, and ran fully
+with only `CAP_NET_BIND_SERVICE` as an ambient capability. The final privilege
+model is M4.
 
 ## Documentation
 
@@ -217,7 +224,7 @@ Binding UDP port 9 for Wake ingress needs `CAP_NET_BIND_SERVICE` or a lowered
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
-| M3 | Linux transport and integration | In progress; M3.1 transport and M3.2 runtime accepted, M3.3 executable implemented (pending owner acceptance), M3.4 executable network integration next |
+| M3 | Linux transport and integration | In progress; M3.1–M3.3 accepted. M3.4 executable integration and quality gate executed; technical closure pending the owner's decision on the measured load limitation |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 

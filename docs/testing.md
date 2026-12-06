@@ -123,7 +123,63 @@ docker run --rm --network none -v "$PWD":/src:ro -v /path/to/bin:/t:ro \
   alpine:3 sh /src/cmd/cerbix-relay/testdata/smoke.sh /t/cerbix-relay /src/configs
 ```
 
-Executable-level SSDP/WoL network integration is M3.4.
+## Executable integration and load (M3.4)
+
+`cmd/cerbix-relay/exec_linux_test.go` starts the real Linux binary named by
+`CERBIX_RELAY_BIN` as a separate process. It runs inside the disposable
+namespace prepared by `cmd/cerbix-relay/testdata/exec-netns.sh`, which uses the
+same veth layout as M3.1/M3.2, documentation addresses only, and the gate
+`CERBIX_RELAY_EXECTEST=1`. The test observes the binary only through frames
+captured on the veth peers, its exit code, stderr and `/proc`:
+
+```sh
+docker run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW \
+  [--sysctl net.ipv4.ip_unprivileged_port_start=1024] \
+  -v "$PWD":/src:ro -v /path/to/bin:/t:ro -w /src/cmd/cerbix-relay alpine:3 \
+  sh testdata/exec-netns.sh /t/cmd.test /t/cerbix-relay 'TestExec(Integration|Lifecycle|Privileges)'
+```
+
+- **Integration** (`TestExecIntegration`) covers:
+  - Search and matching Response: egress source/destination, port, interface and multicast TTL 2;
+  - one concatenated two-message Response fanned out to two subscribers;
+  - LOCATION host/port policy;
+  - Notify and duplicate suppression;
+  - Standard and ThinQ Wake, converted to canonical 102-byte frames with the configured count and spacing;
+  - unauthorized ST, source, device, MAC and Response without pending Search;
+  - malformed and oversized datagrams;
+  - wrong-side traffic, with no egress or leakage on either side;
+  - `FailedSend` (ENETUNREACH) on a link taken down, without stopping the relay;
+  - an orderly SIGTERM with a counters summary;
+  - no unreconciled registry records;
+  - no peer identifiers or payload text in logs.
+- **Lifecycle** (`TestExecLifecycle`) covers:
+  - idle SIGTERM/SIGINT;
+  - SIGTERM during traffic;
+  - cancellation of a pending Search and of a Wake sequence (remaining frames never sent);
+  - startup failure on a port already in use (exit 1);
+  - socket release with three consecutive restarts.
+
+  `TestExecNonlocalBind` (`--sysctl net.ipv4.ip_nonlocal_bind=1`) checks the fail-closed startup refusal.
+- **Interface removal.** `TestExecRuntimeInterfaceRemoval` (destructive, run alone) shows that deleting the device interface does not stop the relay: sends fail with ENETUNREACH, and SIGTERM still exits 0. Interface lifecycle handling is an M4 obligation.
+- **Privileges** (`TestExecPrivileges`). The harness is root with NET_ADMIN/NET_RAW. The relay runs as uid 65534, with no capabilities or with only an ambient `CAP_NET_BIND_SERVICE`, and `/proc/<pid>/status` is checked. Results in the container:
+  - check-config and SSDP-only operation work with no capabilities;
+  - full operation works with `ip_unprivileged_port_start=0`;
+  - with 1024, the port 9 bind fails with exit 1;
+  - with 1024 and only `CAP_NET_BIND_SERVICE`, full operation works.
+
+`exec_load_linux_test.go` (`CERBIX_RELAY_LOADTEST=1`) is a 10-second synthetic measurement, not a throughput requirement. The workload is:
+- valid Searches rotating over 40 sources, with every relayed Search answered by the synthetic device;
+- one Wake every 1.5 s, alternating two devices;
+- a 12,000-datagram invalid/unauthorized burst;
+- SIGTERM under load.
+
+It reports CPU, RSS, descriptors, Wake latency and shutdown latency.
+
+**Known limitation measured in M3.4 (Docker Desktop on Apple silicon, not Raspberry Pi).** The Coordinator's cleanup sweeps are proportional to configured capacity (`limits.pending_total` and the Response slabs derived from it), not to occupancy. The owner drains them synchronously at a fixed Tick. While draining, it reads no ingress, and the kernel drops datagrams, Wake included. With the default limits:
+- about 1 valid Search/s already costs about a third of a core;
+- 5 Search/s saturates a core and most Wakes are lost.
+
+With `pending_total` 64, the same workload stays well below one core, but Wakes are still not fully reliable at higher rates. No unauthorized egress, descriptor growth or unreconciled record was observed. The executable gate results are in the M3.4 report; they are not production evidence.
 
 ## Future verification
 
