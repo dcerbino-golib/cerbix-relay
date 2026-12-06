@@ -166,6 +166,20 @@ func (r *notifyRecord) history(now Tick, fault bool) bool {
 }
 func (r *notifyRecord) unfinished() bool { return r.phase == notifyReserved || r.pinned() }
 func (n *notifyState) dirty()            { n.sweep = len(n.records) }
+
+// deadlineReached reports whether the clock move (from, to] reaches the only
+// time-based Notify conditions: reservation expiry and history expiry. Other
+// transitions (outcomes, rate facts, cancellation, fault) re-arm explicitly.
+// It is O(E) comparisons, conservative for terminal or stale records.
+func (n *notifyState) deadlineReached(from, to Tick) bool {
+	for i := range n.records {
+		if r := &n.records[i]; r.serial != 0 &&
+			((r.reserveEnd > from && r.reserveEnd <= to) || (r.historyEnd > from && r.historyEnd <= to)) {
+			return true
+		}
+	}
+	return false
+}
 func (n *notifyState) hit(k notifyKey, now Tick, fault bool) bool {
 	for i := n.buckets[k.bucket(len(n.buckets))]; i >= 0; i = n.records[i].next {
 		r := &n.records[i]

@@ -975,8 +975,16 @@ func freshnessFixture(t testing.TB, p, q int) (config.Config, Engine) {
 }
 func freshnessQuantum(t testing.TB, e Engine, now Tick) Progress {
 	t.Helper()
-	p, err := e.Advance(now)
-	if err != nil || p.Steps > CleanupQuantum {
+	return freshnessBudget(t, e, now, CleanupQuantum)
+}
+
+// freshnessBudget runs at most budget primitives. A budget of one observes
+// a targeted row scan between cells even when the associated prefix of the
+// row (assocEnd, M3.4-F) is shorter than one quantum.
+func freshnessBudget(t testing.TB, e Engine, now Tick, budget int) Progress {
+	t.Helper()
+	p, err := e.advanceBudget(now, budget)
+	if err != nil || p.Steps > budget {
 		t.Fatal(p, err)
 	}
 	verifyResponses(t, e)
@@ -1123,7 +1131,7 @@ func TestResponseFreshnessDuringTargetedScan(t *testing.T) {
 				if e.state.responses.phase == 7 && e.state.responses.cursor > 0 {
 					break
 				}
-				freshnessQuantum(t, e, now)
+				freshnessBudget(t, e, now, 1)
 				if i == 499 {
 					t.Fatal("no targeted scan")
 				}
@@ -1134,7 +1142,7 @@ func TestResponseFreshnessDuringTargetedScan(t *testing.T) {
 					r := e.state.responses
 					phase, cursor, rev := r.phase, r.cursor, r.scanRevision
 					_ = e.ObserveOutcome(now, attempts[i].ID(), SendOutcome{Kind: Accepted, AttemptKnown: true})
-					freshnessQuantum(t, e, now)
+					freshnessBudget(t, e, now, 1)
 					if phase == 7 && r.phase == 7 && r.scanRevision == rev && r.cursor < cursor {
 						t.Fatal("event reset running cursor")
 					}

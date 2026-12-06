@@ -202,17 +202,53 @@ func (e Engine) begin(now Tick) (*pending, error) {
 		return nil, fail(Overflow)
 	}
 	if now > s.now {
-		if s.hasResidents() {
+		// Structural changes arm cleanup explicitly when they happen. Clock
+		// movement can only change state when it reaches a live deadline, so
+		// it re-arms the capacity rings only then (as wakeClock does for WoL).
+		if s.hasResidents() && s.deadlineReached(now) {
 			s.dirty()
 		}
-		if s.notify != nil && s.notify.used > 0 {
-			s.notify.dirty()
+		if n := s.notify; n != nil && n.used > 0 && n.deadlineReached(s.now, now) {
+			n.dirty()
 		}
 	}
 	s.wakeClock(now)
 	s.now = now
 	s.seq++
 	return s, nil
+}
+
+// deadlineReached reports whether moving the clock from s.now to now reaches
+// any deadline that legacy or Response cleanup compares against the clock:
+// subscriber ends, physical deadlines (which also bound edges and every
+// association end), per-batch association minima and delivery ticket ends.
+// It is O(P+P+R+Q) comparisons without allocation and is conservative: a
+// stale or terminal record can only cause an extra sweep, never a missed one.
+func (s *pending) deadlineReached(now Tick) bool {
+	reached := func(d Tick) bool { return d > s.now && d <= now }
+	for i := range s.subs {
+		if r := &s.subs[i]; r.id != 0 && reached(r.end) {
+			return true
+		}
+	}
+	for i := range s.phys {
+		if r := &s.phys[i]; r.id != 0 && reached(r.deadline) {
+			return true
+		}
+	}
+	if r := s.responses; r != nil {
+		for i := range r.batches {
+			if b := &r.batches[i]; b.id != 0 && reached(b.nextDeadline) {
+				return true
+			}
+		}
+		for i := range r.tickets {
+			if d := &r.tickets[i]; d.id != 0 && reached(d.end) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Existing sweeps are still drained after the last resident disappears. Clock

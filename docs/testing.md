@@ -181,6 +181,17 @@ It reports CPU, RSS, descriptors, Wake latency and shutdown latency.
 
 With `pending_total` 64, the same workload stays well below one core, but Wakes are still not fully reliable at higher rates. No unauthorized egress, descriptor growth or unreconciled record was observed. The executable gate results are in the M3.4 report; they are not production evidence.
 
+**M3.4-F remediation (same harness, container and toolchain; not Raspberry Pi).** Clock movement now re-arms cleanup only when it reaches a live deadline (subscriber, physical, Response batch, delivery ticket, Notify reservation or history). Response association passes visit only the associated prefix of live rows (`assocEnd`, set at admission), and endpoint passes visit only the compacted endpoints. Deterministic work-count tests at `pending_total` 1024 and `ssdp_queue` 128 (`internal/service/cleanup_work_test.go`) assert that clock moves without a reached deadline cost no cleanup steps, and bound per-event work by occupancy. One live batch now costs 53,776 steps per event (previously 4,243,968). Measured with default limits, the earlier figure first:
+- idle: 0.8% → 0.6% CPU;
+- about 1 Search/s: 36% → 2%;
+- about 5 Search/s: 97% → 12%, with 50 of 50 Searches relayed;
+- about 40 Search/s: 100% → 62%, with about 193 relayed instead of 18.
+
+Remaining measured limits:
+- Each dirty event still runs the full cleanup allowance, which includes fixed terms in the Response slab and queue sizes.
+- Wake is not reliable under SSDP load. Wake egress shares the per-device and global Response output buckets, so Response fanout of the same device can deny it. A full shared registry (`ssdp_queue`) terminates a due Wake sequence. With the fix, 5/7 Wakes sent frames at 5 Search/s and 2/7 at 40 Search/s.
+- The load harness may observe the transient per-datagram origin-probe socket as an extra descriptor.
+
 ## Future verification
 
 Stateful components need fake clocks, cancellation and bounded queues/timers.

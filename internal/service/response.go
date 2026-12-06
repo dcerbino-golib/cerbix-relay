@@ -17,14 +17,19 @@ type ResponseAdmission struct {
 }
 
 type responseBatch struct {
-	id, seq                                           uint64
-	origin                                            policy.IngressRef
-	device                                            policy.DeviceRef
-	proofs                                            []policy.CorrelationProof
-	rawBytes, endpoints, associations, ready, pending int
-	ticket                                            int32
-	deviceIndex                                       int32
-	credit, held                                      bool
+	id, seq                                uint64
+	origin                                 policy.IngressRef
+	device                                 policy.DeviceRef
+	proofs                                 []policy.CorrelationProof
+	rawBytes, associations, ready, pending int
+	// endpoints counts the compacted endpoint prefix of the row; assocEnd is
+	// one past the highest subscriber index associated at admission. Cells at
+	// or beyond it stay zero (cells are only removed afterwards), so cleanup
+	// scans of a live row stop there. int32 keeps the 144 B layout.
+	endpoints, assocEnd int32
+	ticket              int32
+	deviceIndex         int32
+	credit, held        bool
 	// Tournament nodes use existing tail padding: 2R uint16 entries, no slab.
 	promotion    [2]uint16
 	dirty        bool
@@ -107,9 +112,13 @@ func (s *pending) newResponses() (*responseState, error) {
 }
 func (r *responseState) dirty() {
 	// Conservative quiescent allowance: normal graph passes, one interrupted
-	// reconciliation plus R stable scans, and <=9-level tournament repairs.
-	// Validated R<=256, P<=1024, Q<=128 keep this arithmetic below 2^23.
-	r.sweep = 4 * (32*len(r.batches) + 3*len(r.associations) + len(r.endpoints) + len(r.tickets)*(1+maxWitnesses))
+	// reconciliation plus one stable scan per live batch, and <=9-level
+	// tournament repairs. Association passes visit the assocEnd prefix of live
+	// rows, endpoint passes the compacted endpoints (rowExtent, rowWork); a
+	// batch admitted later re-arms through dirty. At most the historical
+	// R*P terms: validated R<=256, P<=1024, Q<=128 keep it below 2^23.
+	associations, endpoints := r.rowWork()
+	r.sweep = 4 * (32*len(r.batches) + 3*associations + endpoints + len(r.tickets)*(1+maxWitnesses))
 }
 func (s *pending) associationValid(b *responseBatch, a *responseAssociation, si int) bool {
 	if a.sub == 0 || s.fault || s.now >= a.end || !s.liveSub(int32(si)) {
@@ -294,6 +303,7 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 		}
 		b.nextDeadline = min(b.nextDeadline, a.end)
 		b.associations++
+		b.assocEnd = int32(i + 1)
 		if a.pending {
 			b.pending++
 			eps[a.endpoint].pending++
@@ -313,7 +323,7 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 	if s.next == math.MaxUint64 {
 		return ResponseAdmission{}, fail(Overflow)
 	}
-	b.endpoints = len(eps)
+	b.endpoints = int32(len(eps))
 	b.held = b.pending > 0
 	b.credit = b.ready > 0
 	// Commit: all proportional arrays and bounds checked, no fallible callbacks.
@@ -369,7 +379,7 @@ func (e Engine) ResponseStatistics() ResponseStatistics {
 	for _, b := range r.batches {
 		if b.id != 0 {
 			v.Associations += b.associations
-			v.Endpoints += b.endpoints
+			v.Endpoints += int(b.endpoints)
 		}
 	}
 	for _, d := range r.tickets {

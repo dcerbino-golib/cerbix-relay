@@ -44,6 +44,9 @@ func verifyResponses(t testing.TB, e Engine) {
 			if a.sub == 0 {
 				continue
 			}
+			if si >= int(b.assocEnd) {
+				t.Fatal("association beyond the row bound used by cleanup", si, b.assocEnd)
+			}
 			ac++
 			linkRefs[a.physSlot]++
 			if a.pending {

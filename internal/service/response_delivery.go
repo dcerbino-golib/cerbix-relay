@@ -211,7 +211,7 @@ func (e Engine) NextDelivery(now Tick, available policy.Cost) (DeliveryCandidate
 		if b.id == 0 || !b.credit || b.ticket >= 0 {
 			continue
 		}
-		for j := 0; j < b.endpoints; j++ {
+		for j := 0; j < int(b.endpoints); j++ {
 			ep := &r.endpoints[i*len(s.subs)+j]
 			if ep.state == endpointOpen && ep.ready > 0 {
 				if bi < 0 || b.workSequence < r.batches[bi].workSequence || (b.workSequence == r.batches[bi].workSequence && b.seq < r.batches[bi].seq) {

@@ -68,7 +68,8 @@ func (s *pending) cleanResponseOne() {
 			}
 			r.rawBytes -= b.rawBytes
 			r.used--
-			*b = responseBatch{promotion: b.promotion}
+			// Keep the endpoint count so phase 2 still scrubs this row prefix.
+			*b = responseBatch{promotion: b.promotion, endpoints: b.endpoints}
 			return
 		}
 		if b.credit && b.ticket < 0 && b.ready == 0 {
@@ -266,7 +267,7 @@ func (s *pending) responseStep() {
 	r := s.responses
 	if r.phase == 7 {
 		b := &r.batches[r.reconciling]
-		if r.cursor < len(s.subs) {
+		if r.cursor < int(b.assocEnd) {
 			s.cleanResponseAssociation(r.reconciling, r.cursor)
 			a := &r.associations[r.reconciling*len(s.subs)+r.cursor]
 			if a.sub != 0 {
@@ -321,10 +322,67 @@ func (s *pending) responseStep() {
 			r.phase = (r.phase + 1) % 5
 			r.cursor = 0
 		}
+		if r.phase == 1 || r.phase == 2 {
+			if p := len(s.subs); r.cursor%p >= r.rowExtent(r.cursor/p, r.phase) {
+				// The rest of this row holds nothing to clean: one primitive
+				// moves to the next row (see rowExtent).
+				bi := r.cursor / p
+				b := &r.batches[bi]
+				if r.phase == 2 && b.id == 0 {
+					b.endpoints = 0 // residual endpoints of a freed batch are scrubbed
+				}
+				if r.phase == 1 && b.id != 0 {
+					// A live row ends early: complete its scan as the last
+					// cell would (finishResponseScan), from a valid start.
+					if r.cursor%p == 0 {
+						r.scanRevision, r.scanDeadline = b.revision, Tick(math.MaxInt64)
+					}
+					s.finishResponseScan(b)
+				}
+				r.cursor = (bi + 1) * p
+				r.sweep--
+				return
+			}
+		}
 		s.cleanResponseOne()
 		r.cursor++
 	}
 	r.sweep--
+}
+
+// rowExtent is the prefix of batch row bi that phase 1 (associations) or
+// phase 2 (endpoints) must visit. A free batch has no associations: it is
+// reclaimed only at zero, removeAssociation zeroes each cell and admission
+// rewrites the whole row. A live row has non-zero cells only below assocEnd
+// (admission writes the row once; cells are only removed afterwards).
+// Endpoints are stored compacted at the start of the row (admission clears
+// the row first), so only the first b.endpoints cells can be non-zero; a
+// freed batch keeps that count until phase 2 scrubs them.
+func (r *responseState) rowExtent(bi, phase int) int {
+	b := &r.batches[bi]
+	if phase == 2 {
+		return int(b.endpoints)
+	}
+	if b.id == 0 {
+		return 0
+	}
+	return int(b.assocEnd)
+}
+
+// rowWork is the number of phase 1 and phase 2 primitives of one complete
+// pass (and the bound of one phase 7 reconciliation of a row): the associated
+// prefix of every live row, the compacted endpoints, and one row-skip
+// primitive per row prefix boundary. Each term is at most the historical P.
+func (r *responseState) rowWork() (associations, endpoints int) {
+	for i := range r.batches {
+		b := &r.batches[i]
+		associations++
+		if b.id != 0 {
+			associations += int(b.assocEnd)
+		}
+		endpoints += 1 + int(b.endpoints)
+	}
+	return associations, endpoints
 }
 func (s *pending) responseProgress() (runnable, blocked, ready bool) {
 	r := s.responses

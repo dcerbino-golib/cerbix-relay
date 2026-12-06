@@ -224,7 +224,7 @@ model is M4.
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
-| M3 | Linux transport and integration | In progress; M3.1–M3.3 accepted. M3.4 executable integration and quality gate executed; technical closure pending the owner's decision on the measured load limitation |
+| M3 | Linux transport and integration | In progress; M3.1–M3.3 accepted. M3.4 executable integration and quality gate executed; M3.4-F cleanup remediation measured (see docs/testing.md); technical closure pending the owner's decision on the remaining load and Wake limitations |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
