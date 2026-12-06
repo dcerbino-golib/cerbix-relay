@@ -276,6 +276,27 @@ flood through the real unit. Results:
 udev-driven boot ordering, the Raspberry Pi and a non-privileged environment.
 No M3 load or fuzz campaign was repeated.
 
+## Distribution, installation, upgrade and rollback (M4.3)
+
+M4.3 adds no Go code, so no Go unit, race, load or fuzz suite was re-run for it.
+The procedures were exercised end to end:
+
+- `deploy/build-dist.sh` builds the distribution on macOS. Two builds of the
+  same commit produced byte-identical executables.
+- The archives were then used on a disposable Debian trixie ARM64 systemd
+  container, with the same image and synthetic topology approach as M4.2.
+- A simulated PoC deployment was used for migration: an old guard with a
+  table-deleting `ExecStop`, manual profiles, a root relay and unrelated tables.
+- A background monitor checked, about every 26 ms, that no protected VLAN was
+  up without a guard table.
+
+Scenarios: fresh installation, ownership and modes, configuration and guard
+validation, explicit activation, functional SSDP and Wake, upgrade, failed
+upgrades, rollback, uninstall, reinstall, migration and return to the PoC.
+Results are in [deployment](deployment.md#verification-status-m43). The harness
+is test-only and not part of the repository. It is not Raspberry Pi evidence:
+the real migration and the M5 checklist remain.
+
 ## Future verification
 
 Stateful components need fake clocks, cancellation and bounded queues/timers.

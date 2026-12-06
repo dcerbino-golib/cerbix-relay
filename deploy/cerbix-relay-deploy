@@ -1,0 +1,317 @@
+#!/bin/sh
+# cerbix-relay installation helper (M4.3). Run as root on the target from an
+# extracted, verified distribution directory (DIST/deploy/cerbix-relay-deploy).
+#
+#   install              install or upgrade the program files (executable,
+#                        libexec scripts, systemd units, sysusers identity)
+#   apply-config FILE    validate FILE, regenerate guard.nft from it (keeping
+#                        the DHCP opt-in), install both together
+#   rollback BACKUP      restore the files saved in a backup directory
+#   list-backups         list backup directories
+#   status               read-only report: files, identifiers, units, readiness
+#
+# It never enables or starts a unit, never activates or edits NetworkManager
+# profiles, never flushes the ruleset and never deletes a firewall table. The
+# only firewall action is "systemctl reload cerbix-relay-guard" after a
+# validated guard.nft is installed while the guard unit is already active
+# (one atomic nft transaction). Every replaced file is first copied to
+# /var/backups/cerbix-relay/<timestamp>-<action>/, which is never deleted.
+# Files are replaced atomically (temporary file in the same directory, then
+# rename). No eval; configuration-derived values are quoted arguments only.
+set -euf
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+
+SERVICE_USER=cerbix-relay
+BIN=/usr/local/bin/cerbix-relay
+LIBEXEC=/usr/local/libexec/cerbix-relay
+UNITDIR=/etc/systemd/system
+SYSUSERS=/usr/lib/sysusers.d/cerbix-relay.conf
+ETC=/etc/cerbix-relay
+CONFIG=$ETC/config.json
+GUARD=$ETC/guard.nft
+NMENV=$ETC/interfaces.env
+BACKUPS=/var/backups/cerbix-relay
+UNITS="cerbix-relay.service cerbix-relay-guard.service cerbix-relay-interfaces.service"
+SCRIPTS="cerbix-relay-ready cerbix-relay-nm"
+NAME_RE='[A-Za-z0-9._-]\{1,15\}'
+
+die() {
+	echo "cerbix-relay-deploy: $*" >&2
+	exit 1
+}
+note() { echo "cerbix-relay-deploy: $*"; }
+
+need_root() { [ "$(id -u)" = 0 ] || die "must run as root"; }
+
+need_tools() {
+	for t in "$@"; do
+		command -v "$t" >/dev/null || die "required tool not found: $t"
+	done
+}
+
+active() { systemctl is-active --quiet "$1"; }
+
+as_user() { setpriv --reuid="$SERVICE_USER" --regid="$SERVICE_USER" --clear-groups --no-new-privs "$@"; }
+
+# put SRC DST MODE OWNER GROUP: atomic replacement in DST's directory.
+put() {
+	tmp=$(mktemp "$(dirname "$2")/.$(basename "$2").XXXXXX") || die "cannot create a temporary file for $2"
+	if cp "$1" "$tmp" && chown "$4:$5" "$tmp" && chmod "$3" "$tmp" && mv -f "$tmp" "$2"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	die "cannot install $2"
+}
+
+# new_backup ACTION: prints a new, empty, root-only backup directory.
+new_backup() {
+	mkdir -p -m 0700 "$BACKUPS"
+	d=$BACKUPS/$(date -u +%Y%m%dT%H%M%SZ)-$1
+	[ ! -e "$d" ] || d=$d-$$
+	mkdir -m 0700 "$d" || die "cannot create backup directory $d"
+	: >"$d/MANIFEST"
+	printf '%s\n' "$d"
+}
+
+# save BACKUP PATH: copies PATH (if present) with its mode and owner.
+save() {
+	[ -f "$2" ] || return 0
+	mkdir -p "$1/files$(dirname "$2")"
+	cp -p "$2" "$1/files$2"
+	printf '%s %s %s\n' "$(stat -c '%a %U %G' "$2")" "$(sha256sum <"$2" | cut -d' ' -f1)" "$2" >>"$1/MANIFEST"
+}
+
+# has_path BACKUP PATH: the backup's MANIFEST lists PATH.
+has_path() { awk -v p="$2" '$5 == p { f = 1 } END { exit !f }' "$1/MANIFEST"; }
+
+ident() { sed -n 's/^[[:space:]]*comment "\(cerbix-relay guard sha256:[0-9a-f]\{64\}\)"$/\1/p' "$1"; }
+ready_lines() { grep '^# cerbix-relay-ready: interface ' "$1" || true; }
+
+# dhcp_names GUARD: the DHCP opt-in of an installed guard.nft, as
+# space-separated names; dies on any elements line it does not recognise.
+dhcp_names() {
+	lines=$(sed -n '/^\tset dhcp_interfaces {$/,/^\t}$/p' "$1" | grep 'elements' || true)
+	[ -n "$lines" ] || return 0
+	[ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || die "$1: more than one elements line in set dhcp_interfaces"
+	printf '%s\n' "$lines" | grep -q "^		elements = { \"$NAME_RE\"\(, \"$NAME_RE\"\)* }\$" ||
+		die "$1: unrecognised DHCP opt-in line; fix it to: elements = { \"NAME\" }"
+	printf '%s\n' "$lines" | sed 's/^.*{ //; s/ }$//; s/[",]//g'
+}
+
+# with_dhcp GENERATED NAMES: inserts the DHCP opt-in into a generated ruleset.
+with_dhcp() {
+	[ -n "$2" ] || return 0
+	[ "$(grep -c '^		type ifname$' "$1")" -eq 1 ] || die "generated ruleset has no unique set type line"
+	list=""
+	for n in $2; do
+		ready_lines "$1" | grep -q "^# cerbix-relay-ready: interface $n " ||
+			die "DHCP opt-in names \"$n\", which is not a protected interface of the new configuration"
+		list="$list${list:+, }\"$n\""
+	done
+	awk -v line="		elements = { $list }" '{ print } $0 == "\t\ttype ifname" { print line }' "$1" >"$1.dhcp"
+	mv -f "$1.dhcp" "$1"
+}
+
+cmd_install() {
+	need_root
+	need_tools systemctl systemd-sysusers nft nmcli setpriv sha256sum stat mktemp awk
+	dist=$(cd "$(dirname "$0")/.." && pwd)
+	[ -f "$dist/SHA256SUMS" ] && [ -f "$dist/bin/cerbix-relay" ] || die "$dist is not a distribution directory"
+	[ "$(uname -m)" = aarch64 ] || die "this distribution is linux/arm64; host is $(uname -m)"
+	(cd "$dist" && sha256sum --quiet --strict -c SHA256SUMS) || die "checksum verification failed in $dist"
+	if active cerbix-relay.service; then
+		die "cerbix-relay.service is active; stop it first (systemctl stop cerbix-relay)"
+	fi
+
+	b=$(new_backup install)
+	for f in "$BIN" "$SYSUSERS" "$CONFIG" "$GUARD" "$NMENV"; do save "$b" "$f"; done
+	for s in $SCRIPTS; do save "$b" "$LIBEXEC/$s"; done
+	for u in $UNITS; do save "$b" "$UNITDIR/$u"; done
+	note "backup: $b"
+
+	put "$dist/deploy/systemd/cerbix-relay.sysusers" "$SYSUSERS" 0644 root root
+	systemd-sysusers "$SYSUSERS"
+	id "$SERVICE_USER" >/dev/null 2>&1 || die "service user $SERVICE_USER was not created"
+	install -d -o root -g "$SERVICE_USER" -m 0750 "$ETC"
+	install -d -o root -g root -m 0755 "$LIBEXEC"
+
+	stage=$(mktemp /usr/local/bin/.cerbix-relay.XXXXXX)
+	trap 'rm -f "$stage"' EXIT
+	cp "$dist/bin/cerbix-relay" "$stage"
+	chmod 0755 "$stage"
+	as_user "$stage" --version >/dev/null || die "the new executable does not run on this host"
+	action=""
+	if [ -f "$CONFIG" ]; then
+		as_user "$stage" --check-config --config "$CONFIG" >/dev/null ||
+			die "the new executable rejects $CONFIG; nothing was replaced except the sysusers file"
+		if [ -f "$GUARD" ]; then
+			want=$(as_user "$stage" --print-nftables --config "$CONFIG" | sed -n 's/^[[:space:]]*comment "\(cerbix-relay guard sha256:[0-9a-f]\{64\}\)"$/\1/p')
+			[ "$want" = "$(ident "$GUARD")" ] || action="regenerate"
+		fi
+	fi
+
+	for s in $SCRIPTS; do put "$dist/deploy/libexec/$s" "$LIBEXEC/$s" 0755 root root; done
+	for u in $UNITS; do put "$dist/deploy/systemd/$u" "$UNITDIR/$u" 0644 root root; done
+	chown root:root "$stage"
+	mv -f "$stage" "$BIN"
+	trap - EXIT
+	systemctl daemon-reload
+	note "installed $("$BIN" --version)"
+	note "nothing was enabled, started or reloaded"
+	if [ "$action" = regenerate ]; then
+		note "ACTION REQUIRED: the new version generates a different guard identifier;"
+		note "  run: $0 apply-config $CONFIG   (before starting the relay)"
+	fi
+	[ -f "$CONFIG" ] || note "next: create $CONFIG, then run: $0 apply-config FILE"
+}
+
+cmd_apply_config() {
+	need_root
+	need_tools systemctl nft setpriv sha256sum stat mktemp awk cmp
+	[ $# -eq 1 ] || die "usage: apply-config FILE"
+	src=$1
+	[ -f "$src" ] || die "$src is not a file"
+	[ -x "$BIN" ] || die "$BIN is not installed; run install first"
+	[ -d "$ETC" ] || die "$ETC does not exist; run install first"
+
+	newcfg=$(mktemp "$ETC/.config.json.XXXXXX")
+	newguard=$(mktemp "$ETC/.guard.nft.XXXXXX")
+	trap 'rm -f "$newcfg" "$newguard" "$newguard.dhcp"' EXIT
+	cp "$src" "$newcfg"
+	chown "root:$SERVICE_USER" "$newcfg"
+	chmod 0640 "$newcfg"
+	as_user "$BIN" --check-config --config "$newcfg" || die "configuration rejected; nothing changed"
+	as_user "$BIN" --print-nftables --config "$newcfg" >"$newguard" || die "cannot generate the guard; nothing changed"
+
+	dhcp=""
+	[ -f "$GUARD" ] && dhcp=$(dhcp_names "$GUARD")
+	with_dhcp "$newguard" "$dhcp"
+	chmod 0644 "$newguard"
+	nft -c -f "$newguard" || die "generated guard rejected by nft -c; nothing changed"
+
+	if [ -f "$CONFIG" ] && [ -f "$GUARD" ] && cmp -s "$newcfg" "$CONFIG" && cmp -s "$newguard" "$GUARD"; then
+		note "configuration and guard are already installed; nothing changed"
+		return 0
+	fi
+	if active cerbix-relay-interfaces.service && [ -f "$GUARD" ] &&
+		[ "$(ready_lines "$newguard")" != "$(ready_lines "$GUARD")" ]; then
+		die "protected interface names or addresses change while cerbix-relay-interfaces.service is active; stop it first (this deactivates the protected profiles)"
+	fi
+
+	b=$(new_backup config)
+	save "$b" "$CONFIG"
+	save "$b" "$GUARD"
+	note "backup: $b"
+	if active cerbix-relay.service; then
+		note "stopping cerbix-relay.service (it must not run against a changing configuration)"
+		systemctl stop cerbix-relay.service
+	fi
+	mv -f "$newcfg" "$CONFIG"
+	mv -f "$newguard" "$GUARD"
+	trap - EXIT
+	note "installed $CONFIG and $GUARD ($(ident "$GUARD"))"
+	[ -z "$dhcp" ] || note "kept DHCP opt-in: $dhcp"
+	if active cerbix-relay-guard.service; then
+		systemctl reload cerbix-relay-guard.service || die "guard reload failed; the previous table stays active; restore with: $0 rollback $b"
+		note "guard reloaded atomically"
+	fi
+	note "the relay was not started; start it explicitly: systemctl start cerbix-relay"
+}
+
+cmd_rollback() {
+	need_root
+	need_tools systemctl nft sha256sum stat mktemp
+	[ $# -eq 1 ] || die "usage: rollback BACKUP_DIRECTORY"
+	b=${1%/}
+	case "$b" in "$BACKUPS"/*) ;; *) die "backup must be a directory under $BACKUPS" ;; esac
+	[ -f "$b/MANIFEST" ] || die "$b has no MANIFEST"
+	[ -s "$b/MANIFEST" ] || die "$b is empty (a first installation); uninstall instead, see docs/deployment.md"
+	if active cerbix-relay.service; then
+		die "cerbix-relay.service is active; stop it first (systemctl stop cerbix-relay)"
+	fi
+	while read -r mode owner group sum path; do
+		case "$path" in "$BIN" | "$SYSUSERS" | "$CONFIG" | "$GUARD" | "$NMENV" | "$LIBEXEC"/* | "$UNITDIR"/cerbix-relay*.service) ;;
+		*) die "unexpected path in MANIFEST: $path" ;; esac
+		[ "$(sha256sum <"$b/files$path" | cut -d' ' -f1)" = "$sum" ] || die "backup file modified: $path"
+	done <"$b/MANIFEST"
+	if has_path "$b" "$GUARD"; then
+		nft -c -f "$b/files$GUARD" || die "backed-up guard rejected by nft -c; nothing changed"
+		if active cerbix-relay-interfaces.service && [ -f "$GUARD" ] &&
+			[ "$(ready_lines "$b/files$GUARD")" != "$(ready_lines "$GUARD")" ]; then
+			die "protected interfaces differ while cerbix-relay-interfaces.service is active; stop it first"
+		fi
+	fi
+
+	pre=$(new_backup pre-rollback)
+	while read -r mode owner group sum path; do save "$pre" "$path"; done <"$b/MANIFEST"
+	note "current files saved in: $pre"
+	while read -r mode owner group sum path; do
+		put "$b/files$path" "$path" "$mode" "$owner" "$group"
+		note "restored $path"
+	done <"$b/MANIFEST"
+	systemctl daemon-reload
+	if has_path "$b" "$GUARD" && active cerbix-relay-guard.service; then
+		systemctl reload cerbix-relay-guard.service || die "guard reload failed; the previous table stays active"
+		note "guard reloaded atomically"
+	fi
+	note "the relay was not started; start it explicitly: systemctl start cerbix-relay"
+}
+
+cmd_status() {
+	rc=0
+	check() { # PATH MODE OWNER GROUP
+		if [ ! -e "$1" ]; then
+			echo "missing  $1"
+			rc=1
+			return
+		fi
+		got=$(stat -c '%a %U %G' "$1")
+		if [ "$got" = "$2 $3 $4" ]; then echo "ok       $1 ($got)"; else
+			echo "WRONG    $1 ($got, want $2 $3 $4)"
+			rc=1
+		fi
+	}
+	check "$BIN" 755 root root
+	check "$SYSUSERS" 644 root root
+	check "$LIBEXEC" 755 root root
+	for s in $SCRIPTS; do check "$LIBEXEC/$s" 755 root root; done
+	for u in $UNITS; do check "$UNITDIR/$u" 644 root root; done
+	check "$ETC" 750 root "$SERVICE_USER"
+	check "$CONFIG" 640 root "$SERVICE_USER"
+	check "$GUARD" 644 root root
+	check "$NMENV" 644 root root
+	[ -x "$BIN" ] && echo "version  $("$BIN" --version)"
+	if [ -f "$CONFIG" ] && [ -f "$GUARD" ] && [ -x "$BIN" ]; then
+		gen=$(as_user "$BIN" --print-nftables --config "$CONFIG" | sed -n 's/^[[:space:]]*comment "\(.*\)"$/\1/p' | head -n 1)
+		echo "guard    generated: ${gen:-none}"
+		echo "guard    installed: $(ident "$GUARD")"
+		live=$(nft list table inet cerbix_relay 2>/dev/null | sed -n 's/^[[:space:]]*comment "\(.*\)"$/\1/p' | head -n 1) || true
+		echo "guard    live:      ${live:-absent}"
+		[ -n "$gen" ] && [ "$gen" = "$(ident "$GUARD")" ] || rc=1
+		if active cerbix-relay-guard.service && [ "$live" != "$(ident "$GUARD")" ]; then
+			echo "guard    WRONG: the live table is not the installed guard.nft; run: systemctl reload cerbix-relay-guard"
+			rc=1
+		fi
+	fi
+	for u in $UNITS; do echo "unit     $u: $(systemctl is-enabled "$u" 2>/dev/null || true)/$(systemctl is-active "$u" 2>/dev/null || true)"; done
+	if [ -x "$LIBEXEC/cerbix-relay-ready" ]; then
+		if CERBIX_RELAY_READY_TIMEOUT=1 "$LIBEXEC/cerbix-relay-ready" 2>&1; then echo "ready    yes"; else
+			echo "ready    no"
+		fi
+	fi
+	return $rc
+}
+
+case "${1:-}" in
+install) shift; cmd_install "$@" ;;
+apply-config) shift; cmd_apply_config "$@" ;;
+rollback) shift; cmd_rollback "$@" ;;
+list-backups) ls -1d "$BACKUPS"/*/ 2>/dev/null || true ;;
+status) need_root; cmd_status ;;
+*)
+	echo "usage: cerbix-relay-deploy install | apply-config FILE | rollback BACKUP | list-backups | status" >&2
+	exit 2
+	;;
+esac

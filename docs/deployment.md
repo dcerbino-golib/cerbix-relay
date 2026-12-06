@@ -1,9 +1,15 @@
-# Deployment (M4.1–M4.2: identity, systemd, firewall guard, interfaces)
+# Deployment (M4: identity, systemd, firewall guard, interfaces, installation)
 
-Status: M4.2 example, **not production ready**. Installation, upgrade and
-rollback (M4.3) do not exist yet. Nothing here has been verified on a Raspberry
-Pi, its kernel, its systemd or its NetworkManager; all evidence comes from
-disposable Linux ARM64 containers.
+Status: M4.3 procedures, **not production ready**. Nothing here has been
+verified on a Raspberry Pi, its kernel, its systemd or its NetworkManager; all
+evidence comes from disposable Linux ARM64 containers. Target validation is M5
+([checklist](#m5-target-validation-checklist)).
+
+Procedures: [build and distribution](#build-and-distribution),
+[installation](#installation), [activation](#activation), [upgrade](#upgrade),
+[rollback](#rollback), [uninstall](#uninstall),
+[private configuration](private-configuration.md) and the
+[migration runbook from a PoC deployment](migration-from-poc.md).
 
 Files (all synthetic, documentation addresses only):
 
@@ -22,6 +28,10 @@ Files (all synthetic, documentation addresses only):
   readiness check and NetworkManager activation (POSIX `sh`).
 - [`deploy/networkmanager/`](../deploy/networkmanager/): example manually
   activated VLAN profiles and `interfaces.env`.
+- [`deploy/build-dist.sh`](../deploy/build-dist.sh): builds the Linux ARM64
+  distribution (run on the development machine).
+- [`deploy/cerbix-relay-deploy`](../deploy/cerbix-relay-deploy): installation
+  helper (run as root on the target, from the distribution).
 
 ## Service identity
 
@@ -44,6 +54,9 @@ cache directory and no PID file; logs go to journald.
 | `/etc/cerbix-relay/guard.nft` | `root:root` | `0644` |
 | `/etc/cerbix-relay/interfaces.env` | `root:root` | `0644` |
 | `/usr/local/libexec/cerbix-relay/cerbix-relay-ready`, `cerbix-relay-nm` | `root:root` | `0755` |
+| `/etc/systemd/system/cerbix-relay*.service` | `root:root` | `0644` |
+| `/usr/lib/sysusers.d/cerbix-relay.conf` | `root:root` | `0644` |
+| `/var/backups/cerbix-relay/` (installation backups) | `root:root` | `0700` |
 
 The service user can read the configuration but cannot write it, its directory
 or the executable. Other unprivileged users cannot read the configuration. Keep
@@ -167,14 +180,8 @@ accepts.
 - Rules list only the families of messages enabled in the configuration
   (SSDP-only and Wake-only topologies produce fewer rules).
 - The empty set `dhcp_interfaces` exists for profiles that obtain their address by
-  DHCP; the example profiles use static addresses. To opt in, add the elements
-  **in `guard.nft` itself** (`elements = { "client0" }` inside the set) and reload
-  the guard unit. The table comment is unchanged, so the readiness check still
-  accepts the table, and every atomic reload keeps the elements. An element
-  added at runtime with `nft add element` is lost at the next reload, and
-  regenerating `guard.nft` with `--print-nftables` drops the opt-in, so repeat
-  it after every regeneration. The DHCP lease must still give the exact
-  configured address and prefix, or readiness fails. ARP is not filtered by an
+  DHCP; the example profiles use static addresses. See [DHCP opt-in](#dhcp-opt-in).
+  ARP is not filtered by an
   `inet` table and is not affected.
 - Other processes on the host cannot send through the protected interfaces;
   root processes are not exempt (the `meta skuid` match is the relay identity).
@@ -211,6 +218,23 @@ while the relay runs is detected only at the next start (the relay cannot read
 nftables and has no `CAP_NET_ADMIN`). Persistence across reboot comes from the
 guard unit loading at early boot, not from the kernel; it has not been tested on
 a real reboot.
+
+### DHCP opt-in
+
+Only for a protected interface that obtains its address by DHCP (with a
+reservation that always gives the configured address and prefix):
+
+1. Add one line inside the set in `/etc/cerbix-relay/guard.nft`, right after
+   `type ifname`: `elements = { "client0" }` (or `{ "client0", "device0" }`).
+2. Run `systemctl reload cerbix-relay-guard`.
+
+The table comment is unchanged, so the readiness check still accepts the
+table, and every atomic reload keeps the elements. `cerbix-relay-deploy
+apply-config` carries this line into every regenerated `guard.nft`. It refuses
+a malformed line, or a name that is not a protected interface of the new
+configuration. A plain `--print-nftables` regeneration, or `nft add element`
+at runtime, does not keep the opt-in. The lease must still give the exact
+configured address, or readiness fails.
 
 ## Firewall and interface lifecycle
 
@@ -255,10 +279,17 @@ sysinit.target
   deactivates the profiles; the guard has no stop action, so the table remains
   until the kernel stops.
 
-Install `cerbix-relay-guard.service` and `cerbix-relay.service` with `systemctl
-enable`; the interface unit is pulled in by the relay. The readiness script
-generates the expected ruleset as the service user through `setpriv` (util-linux).
-The installation itself, file ownership and rollback are M4.3.
+Enable `cerbix-relay-guard.service` and `cerbix-relay.service`; the interface unit
+has no `[Install]` section and is pulled in by the relay. The readiness script
+generates the expected ruleset as the service user through `setpriv`
+(util-linux). Installation and activation are described below.
+
+The guard unit is a `oneshot` with `RemainAfterExit=yes`. Once started it stays
+"active" even if its table is later deleted by hand, and `systemctl start` on an
+active unit does nothing. Load the table with `systemctl restart
+cerbix-relay-guard`, which works in every state, or with `reload` while the unit
+is active. The readiness check catches a stale unit, because it refuses to start
+the relay, but it cannot load the table.
 
 ## Interface failure at runtime (F2)
 
@@ -297,22 +328,252 @@ packets, policy denials, rate denials and send outcomes.
 - The option needs no privilege. Control data that is truncated or malformed is
   not trusted for the counter.
 
-## Migration from an existing guard (conceptual; performed in M4.3/M5)
+## Build and distribution
 
-An existing hand-made guard whose unit deletes its table in `ExecStop` loses
-protection whenever the unit stops. Replacing it must never open a window:
+On the development machine (macOS or Linux), from a clean checkout of the
+commit to deploy:
 
-1. Load the new `inet cerbix_relay` table first (it coexists with the old one;
-   both can only drop).
-2. Switch the VLAN profiles to manual activation and to the
-   `cerbix-relay-interfaces.service` dependency chain.
-3. Only then remove the old table and its unit's auto-deletion, explicitly.
-4. Keep the management interface, its default route and existing Tailscale and
-   Docker rules untouched; check the whole ruleset before and after.
-5. Do not enable a distribution `nftables.service` whose configuration flushes
-   the ruleset; it would remove every table, including Docker's and Tailscale's.
+```sh
+deploy/build-dist.sh 0.1.0-rc1     # any version string; no tag is created
+```
 
-The exact procedure, its rollback and its verification on the target are M4.3/M5.
+It needs only the Go toolchain (the module's minimum or later), `git`, `tar` and
+`sha256sum` or `shasum`. It refuses a dirty tree (`CERBIX_ALLOW_DIRTY=1`
+overrides it for development builds only) and never creates a tag or release.
+
+- **Executable:** `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath
+  -buildvcs=true -ldflags "-X main.version=VERSION"`. It is static. Go records
+  the commit and a `-dirty` marker, shown by `cerbix-relay --version`. The same
+  commit and Go version produce byte-identical executables (verified by
+  building twice).
+- **Output in `dist/`** (ignored by Git):
+  - `cerbix-relay-VERSION-linux-arm64/` and its `.tar.gz`;
+  - `cerbix-relay-VERSION-linux-arm64.tar.gz.sha256` for the archive.
+
+### Distribution contents
+
+| Path in the distribution | Purpose |
+|---|---|
+| `bin/cerbix-relay` | Executable (linux/arm64, static) |
+| `deploy/cerbix-relay-deploy` | Installation helper |
+| `deploy/libexec/cerbix-relay-ready`, `cerbix-relay-nm` | Readiness and NetworkManager scripts |
+| `deploy/systemd/*.service`, `cerbix-relay.sysusers` | Units and service identity |
+| `deploy/networkmanager/*` | Example VLAN profiles and `interfaces.env` |
+| `deploy/nftables/cerbix-relay.nft` | Example guard (for review only; the real one is generated) |
+| `configs/example.json` | Synthetic example configuration |
+| `docs/deployment.md`, `configuration.md`, `private-configuration.md`, `migration-from-poc.md` | Procedures |
+| `README.md`, `LICENSE`, `BUILDINFO` | Project, license, version/revision/toolchain |
+| `SHA256SUMS` | SHA-256 of every other file |
+
+### Verification before installation
+
+Copy the archive and its `.sha256` file to the target, then:
+
+```sh
+sha256sum -c cerbix-relay-VERSION-linux-arm64.tar.gz.sha256
+tar -xzf cerbix-relay-VERSION-linux-arm64.tar.gz
+cd cerbix-relay-VERSION-linux-arm64 && sha256sum -c SHA256SUMS && cat BUILDINFO
+```
+
+The checksum detects transfer corruption. It is not a signature: transfer the
+archive over a channel you trust (for example `scp` from the build machine), or
+compare its checksum with the value printed by the build.
+
+## Installation
+
+**Assumptions.** Linux ARM64 (`aarch64`) with systemd (`systemd-sysusers`,
+`ProtectProc=` and the other unit directives), nftables (`nft`),
+NetworkManager (`nmcli`), util-linux `setpriv`, coreutils and `awk`. The protected
+VLANs are NetworkManager profiles; the management interface stays outside
+cerbix-relay. Root runs the steps; nothing is installed in a home directory.
+
+1. **Verify** the distribution (above).
+2. **Install the program files:** `deploy/cerbix-relay-deploy install`.
+   - It verifies `SHA256SUMS` and the architecture.
+   - It refuses to run while `cerbix-relay.service` is active.
+   - It backs up any existing files, creates the identity with
+     `systemd-sysusers`, and creates `/etc/cerbix-relay` (root:cerbix-relay 0750)
+     and `/usr/local/libexec/cerbix-relay`.
+   - It checks that the new executable runs (as the service user) and accepts an
+     existing configuration.
+   - It replaces the executable, scripts and units atomically (permissions in
+     [Filesystem layout](#filesystem-layout-and-permissions)), then runs
+     `systemctl daemon-reload`.
+   - It never creates or overwrites the configuration, `guard.nft` or
+     `interfaces.env`, never edits NetworkManager, never loads firewall rules
+     and never enables or starts a unit.
+3. **Prepare the profiles.** Either reuse existing VLAN profiles or install the
+   examples, adapted, as `/etc/NetworkManager/system-connections/NAME.nmconnection`
+   (root 0600), then run `nmcli connection reload`.
+   - Each profile needs `connection.autoconnect=no`, the configured
+     interface name and address, `ipv4.never-default=yes` and IPv6 disabled.
+   - A reload does not activate profiles with autoconnect disabled.
+   - Do not activate them by hand.
+4. **List the profiles.** Run
+   `install -m 0644 deploy/networkmanager/interfaces.env /etc/cerbix-relay/`,
+   then set `CERBIX_RELAY_NM_PROFILES` to the profile names.
+5. **Write the private configuration** following
+   [private configuration](private-configuration.md), outside the repository.
+6. **Install the configuration and the guard:**
+   `deploy/cerbix-relay-deploy apply-config /path/to/config.json`.
+   - It validates the file as the service user (`--check-config`).
+   - It generates `guard.nft` from that same file, keeping any
+     [DHCP opt-in](#dhcp-opt-in), and checks it with `nft -c`.
+   - It backs up and atomically installs `config.json` (root:cerbix-relay 0640)
+     and `guard.nft` (root:root 0644) together, so their identifiers match.
+   - It does not load the guard unless the guard unit is already active.
+7. **Review** `/etc/cerbix-relay/guard.nft` (interfaces, sources, devices, ports),
+   then run `deploy/cerbix-relay-deploy status`.
+
+Nothing is active after these steps; the host's networking and firewall are
+unchanged.
+
+## Activation
+
+Activation is a separate, explicit decision:
+
+```sh
+systemctl enable cerbix-relay-guard.service
+systemctl restart cerbix-relay-guard.service          # loads the guard table
+/usr/local/libexec/cerbix-relay/cerbix-relay-ready --guard-only
+systemctl enable cerbix-relay.service
+systemctl start cerbix-relay.service                  # interfaces, readiness, relay
+deploy/cerbix-relay-deploy status                     # units, identifiers, readiness
+```
+
+After a burst of failed starts systemd stops retrying (5 starts in 5 minutes,
+counting manual starts). Fix the cause, then run `systemctl reset-failed
+cerbix-relay` before starting again.
+
+## Upgrade
+
+General rules:
+
+- Every replaced file is backed up first under
+  `/var/backups/cerbix-relay/<timestamp>-<action>/`, which is never deleted
+  automatically.
+- Replacements are atomic.
+- The helper never starts the relay; start it explicitly afterwards.
+- The protected VLANs stay protected throughout: the guard table is only ever
+  replaced in one `nft` transaction.
+
+| Change | Procedure | Profiles must go down? |
+|---|---|---|
+| Executable only, or executable and units | Verify the new distribution, `systemctl stop cerbix-relay`, `<new>/deploy/cerbix-relay-deploy install`, then `systemctl start cerbix-relay` | No |
+| New version generates a different guard identifier | `install` prints **ACTION REQUIRED**: run `apply-config /etc/cerbix-relay/config.json` before starting (the readiness check refuses to start the relay until then) | No |
+| Configuration (same interface names and addresses) | `apply-config NEWFILE`: validates, regenerates the guard, stops the relay, installs both and reloads the guard atomically; then `systemctl start cerbix-relay` | No |
+| Configuration that changes protected interface names or addresses | `systemctl stop cerbix-relay-interfaces` first (the relay stops with it), then `apply-config NEWFILE`, adapt the profiles, then `systemctl start cerbix-relay`; `apply-config` refuses otherwise | Yes |
+| NetworkManager profiles | `systemctl stop cerbix-relay-interfaces`, `nmcli connection modify …` (or replace the file and `nmcli connection reload`), then `systemctl start cerbix-relay` | Yes |
+
+An invalid new configuration, an invalid generated guard, a malformed DHCP
+opt-in, a corrupted distribution or a new executable that rejects the current
+configuration are refused before anything is replaced.
+
+## Rollback
+
+```sh
+deploy/cerbix-relay-deploy list-backups
+systemctl stop cerbix-relay
+deploy/cerbix-relay-deploy rollback /var/backups/cerbix-relay/<timestamp>-<action>
+deploy/cerbix-relay-deploy status
+systemctl start cerbix-relay
+```
+
+- **Choosing the backup:**
+  - an `install` backup holds the executable, scripts, units and administrative
+    configuration from before that upgrade;
+  - a `config` backup holds `config.json` and `guard.nft` from before that change.
+- **Before restoring, `rollback`:**
+  - verifies each backed-up file's checksum;
+  - checks a backed-up guard with `nft -c`;
+  - refuses while the relay is active, and refuses if the protected interfaces
+    would change while they are active;
+  - saves the current files as a new `pre-rollback` backup, so a rollback can
+    itself be undone.
+- **Restoring:** files are restored atomically with their recorded owner and
+  mode, followed by `daemon-reload`. If the guard unit is active, the restored
+  guard is reloaded in one transaction.
+- **What it never does:** flush the ruleset, delete a table, touch
+  NetworkManager or management networking, or remove configuration or backups.
+- The backup made by a first installation is empty. To undo a first
+  installation, uninstall instead.
+
+## Uninstall
+
+Preserves the configuration, backups, service identity and profiles by default:
+
+```sh
+systemctl disable --now cerbix-relay.service
+systemctl stop cerbix-relay-interfaces.service       # deactivates the protected profiles
+ip link show <client-if>; ip link show <device-if>   # both must fail (absent)
+systemctl disable --now cerbix-relay-guard.service   # no ExecStop: the table stays
+rm /etc/systemd/system/cerbix-relay.service /etc/systemd/system/cerbix-relay-guard.service \
+   /etc/systemd/system/cerbix-relay-interfaces.service
+rm -r /usr/local/libexec/cerbix-relay; rm /usr/local/bin/cerbix-relay
+systemctl daemon-reload
+nft delete table inet cerbix_relay                   # only now, with the VLANs down
+```
+
+Never flush the ruleset. Do not activate the protected profiles again without a
+guard. Removing `/etc/cerbix-relay`, `/var/backups/cerbix-relay`, the sysusers
+file, the user or the profiles is a separate, explicit decision.
+
+## Migration from an existing deployment
+
+See the [migration runbook](migration-from-poc.md). In short, the order is:
+
+1. Read-only inventory and backups.
+2. Install without activation.
+3. Stop the old relays.
+4. Deactivate the protected VLANs.
+5. Retire the old guard, whose table-deleting `ExecStop` is harmless once the
+   VLANs are down.
+6. Adapt the existing profiles.
+7. Load the new guard.
+8. Start the relay.
+
+There is a return path to the PoC. The new guard must be removed (with the
+VLANs down) before the PoC runs again, because its output rules only let the
+`cerbix-relay` user send on the protected interfaces.
+
+## M5 target validation checklist
+
+- [ ] **Platform:** Raspberry Pi kernel, systemd, nftables and NetworkManager
+  versions.
+  - [ ] Every unit directive is supported.
+  - [ ] `systemd-analyze verify`/`security` pass.
+  - [ ] Only `CAP_NET_BIND_SERVICE` and `NoNewPrivs` are in effect.
+  - [ ] Sandbox paths are read-only.
+- [ ] **Installation:** `install`, `apply-config` and `status` on the target.
+  Ownership and modes are as documented, the private configuration validates,
+  and `guard.nft` has been reviewed.
+- [ ] **Migration:** the [runbook](migration-from-poc.md) completed within an
+  authorized window, with each stop condition checked and the return path
+  ready.
+- [ ] **LG ThinQ:** cold-cache discovery, control, power-off and wake-up from
+  the client VLAN.
+- [ ] **Framing:** representative SSDP framing and DIAL captured from the real
+  device (private captures stay out of Git); fixtures are derived without
+  private data.
+- [ ] **Runtime interface loss:** profile down, address change and replacement
+  make the relay exit 1, and restarts are refused until the interfaces are
+  ready again.
+- [ ] **Lifecycle:** stop, crash (SIGKILL) and restart keep the table; reboot
+  loads the guard before NetworkManager. No protected VLAN is ever up without
+  the table, including during boot and shutdown.
+- [ ] **Tailscale:** access from a genuinely remote network, subnet routing and
+  exit node unchanged.
+- [ ] **Regressions:**
+  - [ ] Docker networking and its firewall tables;
+  - [ ] Jellyfin and other host services;
+  - [ ] management SSH;
+  - [ ] DNS and the default route.
+- [ ] **Resources:** CPU and RSS at idle and under realistic discovery load;
+  kernel drop counters; journal volume.
+- [ ] **Rollback readiness:**
+  - [ ] previous distribution and backups present on the target;
+  - [ ] `rollback` rehearsed once;
+  - [ ] return path to the PoC documented with the real (private) values.
 
 ## Verification status (M4.1)
 
@@ -366,3 +627,49 @@ Go 1.26.0 builds:
 Not verified: the Raspberry Pi kernel, systemd and NetworkManager, real reboot
 and boot ordering with udev, a non-privileged environment, coexistence with the
 real Tailscale and Docker rules, and the migration from an existing guard.
+
+## Verification status (M4.3)
+
+Verified in a disposable Docker Desktop Linux ARM64 container (Debian trixie,
+systemd 257, nftables 1.1.3, NetworkManager 1.52.1; privileged, `--network
+none`, udev inactive; synthetic VLANs on veth parents, peer namespaces and
+documentation addresses). Distributions were built on macOS with Go 1.27.4 by
+`deploy/build-dist.sh`; two builds of the same commit were byte-identical.
+
+- **Simulated migration** from a PoC-like deployment:
+  - an old guard whose `ExecStop` deletes its table;
+  - two manually activated profiles;
+  - a root relay holding UDP 9 and 1900;
+  - unrelated tables standing in for Docker/Tailscale.
+  - Result: inventory, backups, installation without activation, cutover,
+    functional SSDP and Wake through the relay, return to the PoC, and a second
+    migration. The new guard blocked a root sender (`EPERM`) until it was
+    removed with the VLANs down.
+- **Installation and activation:** ownership and modes as documented;
+  installation never enabled, started or loaded anything; activation was
+  explicit.
+- **Upgrade:**
+  - v1→v2 executable;
+  - a version with a different guard identifier (refused by readiness until
+    `apply-config`);
+  - configuration change while running;
+  - DHCP opt-in kept across regeneration;
+  - a profile change with the profiles down.
+- **Failed upgrades** were all refused with nothing replaced:
+  - corrupted distribution;
+  - invalid configuration;
+  - malformed opt-in;
+  - interface rename while the interfaces were active.
+- **Rollback:**
+  - refused while the relay was running, for a tampered backup and for the
+    first-installation backup;
+  - otherwise restored the previous executable, units, configuration and guard
+    (reloaded atomically), with consistent identifiers.
+- **Uninstall:** the table was removed only after the VLANs were gone;
+  configuration, backups, identity, profiles and unrelated tables were
+  preserved. A reinstall left the existing configuration untouched.
+- **Protection:** a monitor sampling every ~26 ms throughout recorded no
+  moment with a protected VLAN up and no guard table.
+
+Not verified: the Raspberry Pi, a real reboot, udev-driven boot, the real PoC,
+the real Tailscale/Docker/media services, and LG interoperability (M5).
