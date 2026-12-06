@@ -1,6 +1,6 @@
 # Deployment (M4: identity, systemd, firewall guard, interfaces, installation)
 
-Status: M4.3 procedures, **not production ready**. Nothing here has been
+Status: M4 complete and accepted by the owner, **not production ready**. Nothing here has been
 verified on a Raspberry Pi, its kernel, its systemd or its NetworkManager; all
 evidence comes from disposable Linux ARM64 containers. Target validation is M5
 ([checklist](#m5-target-validation-checklist)).
@@ -61,7 +61,7 @@ cache directory and no PID file; logs go to journald.
 The service user can read the configuration but cannot write it, its directory
 or the executable. Other unprivileged users cannot read the configuration. Keep
 real configurations out of the repository; `configs/example.json` is synthetic.
-Installing these files, and upgrade and rollback, are M4.3 tasks.
+Installing these files is described in [Installation](#installation); see also [Upgrade](#upgrade) and [Rollback](#rollback).
 
 ## Capability model
 

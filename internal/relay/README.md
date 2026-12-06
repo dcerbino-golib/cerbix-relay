@@ -5,7 +5,7 @@
 or scheduling: every decision stays in the Coordinator, and every byte on the
 wire comes from a claimed `Dispatch`. The package is named `relay` so it does not
 shadow the standard `runtime` package. There is no CLI, systemd unit, firewall or
-production configuration here (M4).
+production configuration here (see the executable and [deployment](../../docs/deployment.md)).
 
 `Run(ctx, cfg, logger)` performs these steps in order:
 
@@ -127,7 +127,7 @@ and the Coordinator copies whatever it keeps.
 - **Portable tests** (`relay_test.go`) drive the real Coordinator through `run` with a fake clock, fake sockets that poison and overwrite one buffer per Receive, and a fake link that mirrors `Transport.Send`.
 - **The Linux test** (`relay_linux_test.go`, `CERBIX_RELAY_NETTEST=1`) runs `Run` with real sockets. `testdata/netns.sh` provides a disposable namespace with veth pairs. Frames are injected and captured through `AF_PACKET`.
 
-Remaining work for M4/M5:
+Remaining work for M5 (M4 is container-verified):
 
 - privileges and capabilities on the target;
 - the firewall on the target (the M4.2 guard is container-verified);

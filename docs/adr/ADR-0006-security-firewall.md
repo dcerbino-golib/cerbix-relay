@@ -1,9 +1,11 @@
 # ADR-0006: Security, privileges, and firewall ownership
 
-Status: Accepted design. M4.1 adds the service identity, capability model and an
-example systemd unit; M4.2 adds the external guard, the interface lifecycle and
-runtime topology checks (both container-verified; M4.2 awaits owner review).
-Date: 2026-12-01; M4.1 and M4.2 updates 2026-12-06
+Status: Accepted design, implemented in M4 and accepted by the owner. M4.1 adds
+the service identity, capability model and systemd unit; M4.2 the external
+guard, the interface lifecycle and runtime topology checks; M4.3 the
+distribution, installation, upgrade and rollback procedures. All are verified
+only in disposable Linux ARM64 containers; target validation is M5.
+Date: 2026-12-01; M4 updates 2026-12-06
 
 ## Context
 
@@ -56,9 +58,23 @@ Never flush the ruleset or indiscriminately rewrite Docker/Tailscale rules.
   addresses before the relay starts. `network-online.target` is not used.
 - At runtime the relay checks its topology every second and after interface
   send errors, and exits 1 on any change; it never rebinds.
-- Not protected against a privileged administrator; manual edits inside the
-  table and a table deleted while the relay runs are detected only at the next
-  start. Details: [deployment](../deployment.md).
+- Not protected against a privileged administrator. The table comment is a
+  label, not an integrity check: manual edits inside the table are not
+  detected, and a table deleted while the relay runs is detected only at the
+  next start. Details: [deployment](../deployment.md).
+
+### M4.3 distribution, installation and migration
+
+- A reproducible static Linux ARM64 distribution with `SHA256SUMS` (corruption
+  detection, not a signature), built by `deploy/build-dist.sh`.
+- Installation is separate from activation: the root-only helper
+  `deploy/cerbix-relay-deploy` replaces files atomically with backups, never
+  overwrites the private configuration without `apply-config`, and never
+  enables or starts units, loads rules or touches NetworkManager.
+- The configuration and its guard are installed together; upgrade, rollback
+  and uninstall procedures keep the guard loaded until the protected
+  interfaces are down. Migration from a PoC deployment follows
+  [a runbook](../migration-from-poc.md) with a documented return path.
 
 ## Consequences
 
@@ -67,6 +83,7 @@ restart/persistence, and existing services. Experimental installation details
 are not universal requirements. No production modification follows from this
 ADR alone. The M4.1 privilege model is verified only in a disposable Linux ARM64
 container, and the M4.2 guard and lifecycle only in a disposable systemd
-container with NetworkManager; target-kernel privilege, reboot persistence,
-fail-closed validation on the Raspberry Pi and the migration of an existing
-guard are not claimed.
+container with NetworkManager; the M4.3 procedures and a migration from a
+simulated PoC were exercised in the same kind of container. Target-kernel
+privilege, reboot persistence, fail-closed validation on the Raspberry Pi and
+the migration of the real deployment are not claimed (M5).

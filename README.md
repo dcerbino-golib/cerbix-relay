@@ -12,16 +12,17 @@ lifecycle and privilege verification in a disposable Linux namespace, and the
 M3.4-F/M3.4-F2 load remediations ([ADR-0010](docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md):
 fixed-point cleanup, isolated Wake budget and capacity; see
 [testing](docs/testing.md#executable-integration-and-load-m34)). M4 (security and
-deployment) is in progress: M4.1 provides a non-root service identity, a
+deployment) is complete and accepted by the owner: M4.1 provides a non-root service identity, a
 `CAP_NET_BIND_SERVICE`-only capability model and an example systemd unit;
 M4.2 adds a persistent nftables guard generated from the configuration, a
 guard → interfaces → relay systemd dependency chain, runtime interface
 topology checks and kernel receive-queue drop counters; M4.3 adds a reproducible
 Linux ARM64 distribution build, an installation helper with separate activation,
 upgrade, rollback and uninstall procedures, a private-configuration checklist and a
-migration runbook ([deployment](docs/deployment.md)), all verified only in
-disposable containers. It is not production ready and has not been measured on a
-Raspberry Pi; target validation (M5) and a published release remain.** The first proposed release is v0.1.0, using
+migration runbook ([deployment](docs/deployment.md)). M4 is verified only in
+disposable Linux ARM64 containers, not on a Raspberry Pi. It is not production
+ready; M5 (Raspberry Pi validation, migration, LG interoperability, regressions
+and the release) is the next milestone.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
 ## Purpose and boundaries
@@ -231,7 +232,7 @@ Binding UDP port 9 for Wake ingress needs `CAP_NET_BIND_SERVICE` or a lowered
 target kernel), a non-root process ran SSDP-only with no capabilities, failed to
 bind port 9 with exit code 1 when `ip_unprivileged_port_start=1024`, and ran fully
 with only `CAP_NET_BIND_SERVICE` as an ambient capability. M4.1 adopts that model
-for the [systemd unit](docs/deployment.md); target-kernel verification is pending.
+for the [systemd unit](docs/deployment.md); target-kernel verification is part of M5.
 
 ## Documentation
 
@@ -254,8 +255,8 @@ for the [systemd unit](docs/deployment.md); target-kernel verification is pendin
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
 | M3 | Linux transport and integration | Completed (M3.1–M3.4, M3.4-F, M3.4-F2); accepted by the owner. Verified in Linux ARM64 containers, not on Raspberry Pi |
-| M4 | Security and deployment: non-root identity, capabilities, systemd, fail-closed firewall, interface lifecycle | M4.1 and M4.2 completed (container-verified); M4.3 build, installation, upgrade, rollback and migration runbook container-verified, awaiting owner review |
-| M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
+| M4 | Security and deployment: non-root identity, capabilities, systemd, fail-closed firewall, interface lifecycle | Completed (M4.1–M4.3); accepted by the owner. Verified in Linux ARM64 containers, including a simulated PoC migration; not on Raspberry Pi |
+| M5 | Raspberry Pi validation and release: target inventory and private configuration (M5.1), migration and LG interoperability (M5.2), reliability and regressions (M5.3), proposed v0.1.0 (M5.4) | Next milestone; not started |
 
 Go 1.26.0 is the verified minimum for the current pure components. The M2.7
 overall gate remediated M27-F1 and M27-F3; M3 transport obligations T1–T9 are in
@@ -266,8 +267,8 @@ wire and endpoint; mutable Offer backing is not exposed. Started/outcome/return/
 closure remain distinct, and Shutdown preserves borrowed ownership. SSDP O-R3-1
 is resolved without changing Wake W7-R. Stale-after-retirement observations remain
 limited without tombstones. Checkpoint D records the M2 closure.
-Linux binding, truthful attestations, privileges and hardware calibration remain
-M3/M4/M5 gates; no running relay or production readiness is claimed.
+Target privileges, firewall and boot behavior, hardware calibration and device
+interoperability remain M5 gates; no production readiness is claimed.
 
 Do not commit operational configurations, real network/device identifiers,
 credentials, captures or sensitive reports. Use synthetic fixtures; the private

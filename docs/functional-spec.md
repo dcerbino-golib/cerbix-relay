@@ -2,7 +2,7 @@
 
 Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
 policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
-the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (accepted, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md). M3 is complete and accepted; M4 (security and deployment) is in progress, with the M4.1 service identity, capabilities and example systemd unit and the M4.2 firewall guard, interface lifecycle, runtime topology checks (F2) and kernel drop counters (F3) described in [deployment](deployment.md) and the M4.2 section below. Operational integration and device validation below remain
+the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (accepted, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md). M3 is complete and accepted; M4 (security and deployment) is complete and accepted, with the M4.1 service identity, capabilities and systemd unit, the M4.2 firewall guard, interface lifecycle, runtime topology checks (F2) and kernel drop counters (F3), and the M4.3 distribution, installation, upgrade and rollback procedures described in [deployment](deployment.md) and the M4.2 section below; all are container-verified, and Raspberry Pi validation is M5. Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map
@@ -443,8 +443,9 @@ proof of fail-closed startup. The M4.1 rootless model (`cerbix-relay` user,
 `CAP_NET_BIND_SERVICE` only, [deployment](deployment.md)) is verified in a
 disposable container and still needs verification on the target kernel. M4.2
 provides the external guard and the guard → interfaces → relay activation order
-(container-verified, see the M4.2 section); reboot, target and migration
-verification remain.
+(container-verified, see the M4.2 section), and M4.3 the installation and
+migration procedures (container-verified); reboot, target and real migration
+verification remain (M5).
 
 The host's ordinary routing, DNS, Internet access, SSH, container networking,
 media/web/file services, and Tailscale subnet/exit-node behavior must remain
