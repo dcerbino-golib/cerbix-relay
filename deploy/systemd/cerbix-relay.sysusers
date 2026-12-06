@@ -1,0 +1,8 @@
+# systemd-sysusers definition for the cerbix-relay service identity (M4.1).
+# Install as /usr/lib/sysusers.d/cerbix-relay.conf (or /etc/sysusers.d/) and
+# run "systemd-sysusers". It creates a static system group and user named
+# cerbix-relay, with an automatically allocated system ID, no home directory
+# ("/"), the distribution's nologin shell and a locked password.
+# The service needs no persistent writable state, so nothing is owned by it.
+#Type Name          ID  GECOS                                   Home
+u     cerbix-relay  -   "cerbix-relay SSDP/WoL relay service"   /

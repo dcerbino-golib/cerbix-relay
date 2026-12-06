@@ -1,0 +1,71 @@
+# Example systemd unit for cerbix-relay (M4.1).
+#
+# NOT PRODUCTION READY. This template deliberately has no [Install] section, so
+# it cannot be enabled to start at boot. The external fail-closed firewall guard
+# and the interface/VLAN readiness units belong to M4.2 and do not exist yet;
+# network-online.target alone does NOT prove that the firewall or the configured
+# VLAN interfaces are ready. See docs/deployment.md before using it.
+#
+# Expected layout (provisioned by the administrator, never by the service):
+#   /usr/local/bin/cerbix-relay           root:root          0755
+#   /etc/cerbix-relay/                    root:cerbix-relay  0750
+#   /etc/cerbix-relay/config.json         root:cerbix-relay  0640
+#   user and group cerbix-relay           deploy/systemd/cerbix-relay.sysusers
+
+[Unit]
+Description=cerbix-relay selective SSDP and Wake-on-LAN relay (example, not production ready)
+Documentation=https://github.com/dcerbino-golib/cerbix-relay/blob/main/docs/deployment.md
+Wants=network-online.target
+After=network-online.target
+# M4.2 must add ordering and requirement dependencies on the persistent
+# firewall guard and on the readiness of the configured interfaces here.
+# Bounded restarts: at most 5 starts in 5 minutes, then the unit stays failed.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=cerbix-relay
+Group=cerbix-relay
+ExecStartPre=/usr/local/bin/cerbix-relay --check-config --config /etc/cerbix-relay/config.json
+ExecStart=/usr/local/bin/cerbix-relay --config /etc/cerbix-relay/config.json
+# Exit 1: operational failure (missing interface/address, bind error, fault).
+# Exit 2: invalid arguments or configuration; restarting cannot fix it.
+Restart=on-failure
+RestartSec=5s
+RestartPreventExitStatus=2
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+
+# Capabilities: binding the WoL port (9 by default) below
+# net.ipv4.ip_unprivileged_port_start needs CAP_NET_BIND_SERVICE only.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+# Sandbox. The service only reads its configuration and
+# /proc/sys/net/ipv4/ip_nonlocal_bind and uses IPv4 UDP sockets plus rtnetlink
+# for interface lookup. PrivateNetwork, PrivateUsers, ProcSubset=pid and
+# SystemCallFilter are intentionally not used (see docs/deployment.md).
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RemoveIPC=yes

@@ -12,9 +12,11 @@ lifecycle and privilege verification in a disposable Linux namespace, and the
 M3.4-F/M3.4-F2 load remediations ([ADR-0010](docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md):
 fixed-point cleanup, isolated Wake budget and capacity; see
 [testing](docs/testing.md#executable-integration-and-load-m34)). M4 (security and
-deployment) is next. It is not production ready and has not been measured on a
-Raspberry Pi: there is no installation procedure, systemd unit, firewall
-integration or published release.** The first proposed release is v0.1.0, using
+deployment) is in progress: M4.1 provides a non-root service identity, a
+`CAP_NET_BIND_SERVICE`-only capability model and an example systemd unit
+([deployment](docs/deployment.md)), verified only in a disposable container. It
+is not production ready and has not been measured on a Raspberry Pi: there is no
+firewall integration, installation procedure or published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
 ## Purpose and boundaries
@@ -124,12 +126,13 @@ internal/service/      pure correlation, NOTIFY dedup, accounting and WoL schedu
 internal/transport/    Linux UDP sockets, ingress metadata and Dispatch send
 internal/relay/        runtime owner loop connecting transport and Coordinator
 configs/example.json  synthetic example, not production configuration
+deploy/systemd/        example unit and sysusers identity (not production ready)
 docs/                  contracts and validation documentation
 docs/adr/              accepted decisions and their evolution
 ```
 
-The deployment directory is not created until needed. There are no systemd or
-firewall deployment templates.
+`deploy/systemd/` holds an example unit without an `[Install]` section and the
+service identity; there are no firewall templates yet (M4.2).
 
 ## Development and verification
 
@@ -198,7 +201,8 @@ cerbix-relay --config /path/to/config.json   # runs until SIGINT/SIGTERM
   | 1 | Operational startup or runtime failure, including a Coordinator fault |
   | 2 | Invalid arguments or configuration |
 
-- **Not provided:** daemonization, PID file, automatic restart and hot reload.
+- **Not provided:** daemonization, PID file and hot reload. Restart on failure is
+  left to the [example systemd unit](docs/deployment.md#systemd-unit).
 
 `configs/example.json` is synthetic and uses documentation-range addresses. It is
 not a production configuration; keep real configurations outside the repository.
@@ -206,8 +210,8 @@ Binding UDP port 9 for Wake ingress needs `CAP_NET_BIND_SERVICE` or a lowered
 `net.ipv4.ip_unprivileged_port_start`. In the M3.4 disposable container (not the
 target kernel), a non-root process ran SSDP-only with no capabilities, failed to
 bind port 9 with exit code 1 when `ip_unprivileged_port_start=1024`, and ran fully
-with only `CAP_NET_BIND_SERVICE` as an ambient capability. The final privilege
-model is M4.
+with only `CAP_NET_BIND_SERVICE` as an ambient capability. M4.1 adopts that model
+for the [systemd unit](docs/deployment.md); target-kernel verification is pending.
 
 ## Documentation
 
@@ -216,6 +220,7 @@ model is M4.
 - [SSDP validation](docs/ssdp-validation.md): syntax, semantic matrix and URL subset.
 - [WoL validation](docs/wol-validation.md): payload formats and API boundaries.
 - [Static preflight](docs/preflight.md): capabilities, coverage and gate.
+- [Deployment](docs/deployment.md): service identity, capabilities and example systemd unit (M4.1).
 - [Architecture decisions](docs/adr/ADR-0001-go-platforms.md), including [preflight ADR](docs/adr/ADR-0009-semantic-preflight.md) and [cleanup convergence and Wake isolation ADR](docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md).
 - [Contributor and agent instructions](AGENTS.md).
 
@@ -227,7 +232,7 @@ model is M4.
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
 | M3 | Linux transport and integration | Completed (M3.1–M3.4, M3.4-F, M3.4-F2); accepted by the owner. Verified in Linux ARM64 containers, not on Raspberry Pi |
-| M4 | Security and deployment: non-root identity, capabilities, systemd, fail-closed firewall, interface lifecycle | Next milestone; not started |
+| M4 | Security and deployment: non-root identity, capabilities, systemd, fail-closed firewall, interface lifecycle | In progress: M4.1 identity, capabilities and example unit (container-verified); M4.2 firewall/interfaces and M4.3 install/upgrade/rollback pending |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
 Go 1.26.0 is the verified minimum for the current pure components. The M2.7

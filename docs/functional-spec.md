@@ -2,7 +2,7 @@
 
 Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
 policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
-the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (accepted, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md). M3 is complete and accepted; M4 (security and deployment) is next. Operational integration and device validation below remain
+the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (accepted, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md). M3 is complete and accepted; M4 (security and deployment) is in progress, with the M4.1 service identity, capabilities and example systemd unit described in [deployment](deployment.md). Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map
@@ -439,8 +439,9 @@ The daemon must not administer the firewall or disable global forwarding.
 Dedicated protections are installed and reviewed separately, without flushing
 or rewriting unrelated rules. They must survive relay stop/crash and be active
 before dedicated interfaces become exposed. Ordering the relay alone is not a
-proof of fail-closed startup. Rootless service privileges need verification on
-the target kernel.
+proof of fail-closed startup. The M4.1 rootless model (`cerbix-relay` user,
+`CAP_NET_BIND_SERVICE` only, [deployment](deployment.md)) is verified in a
+disposable container and still needs verification on the target kernel.
 
 The host's ordinary routing, DNS, Internet access, SSH, container networking,
 media/web/file services, and Tailscale subnet/exit-node behavior must remain

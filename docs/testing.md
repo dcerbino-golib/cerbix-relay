@@ -218,6 +218,19 @@ Remaining measured limits:
 - At about 40 Search/s, about 4% fewer Searches were relayed (187 vs 195). Client Responses were unchanged.
 - The kernel drops most of the 12,000-datagram burst in both versions (F3, M4).
 
+## systemd unit (M4.1)
+
+The example unit in `deploy/systemd/` was run in a disposable Docker Desktop
+Linux ARM64 container (Debian trixie, systemd 257, privileged, `--network none`,
+`ip_unprivileged_port_start=1024`), with synthetic veth pairs and peer network
+namespaces using documentation addresses. Results and the exact layout are in
+[deployment](deployment.md#verification-status-m41). In summary:
+`systemd-analyze verify` passes; full SSDP and Wake work with only
+`CAP_NET_BIND_SERVICE`; without it the port 9 bind fails with exit 1; invalid
+configuration, missing address, stop and bounded restarts behave as documented.
+This is not target-kernel evidence: running the unit on the Raspberry Pi remains
+an obligation.
+
 ## Future verification
 
 Stateful components need fake clocks, cancellation and bounded queues/timers.
