@@ -11,6 +11,7 @@ import (
 // contradictory facts. The independent graph audit counts native work and all
 // Notify registry credits after every event; it does not trust usage counters.
 func FuzzCoordinatorLifecycle(f *testing.F) {
+	f.Add([]byte(registryLagCrasher))
 	f.Add([]byte{0, 1, 2, 3, 7, 8, 9, 10, 11, 12})
 	f.Add([]byte{3, 4, 5, 6, 7, 7, 9, 8, 10, 11})
 	f.Fuzz(func(t *testing.T, events []byte) {

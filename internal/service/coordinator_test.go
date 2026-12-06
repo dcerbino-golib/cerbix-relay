@@ -88,6 +88,12 @@ func coordDrain(t testing.TB, c Coordinator, now Tick) {
 		}
 		auditCoordinator(t, c)
 		if !p.Runnable {
+			for i := range c.state.records {
+				x := &c.state.records[i]
+				if x.id != 0 && coordinatorCompleteForAudit(c.state, x) {
+					t.Fatal("completed registry record survived drain", i)
+				}
+			}
 			return
 		}
 	}
@@ -97,18 +103,24 @@ func auditCoordinator(t testing.TB, c Coordinator) {
 	t.Helper()
 	s := c.state
 	p := s.engine.state
-	used, notify := 0, 0
+	used, notify, live := 0, 0, 0
 	for _, x := range s.records {
 		if x.id == 0 {
 			continue
 		}
 		used++
+		if !coordinatorCompleteForAudit(s, &x) {
+			live++
+		}
 		if r.OutputKind(x.native.kind) == r.NotifyOutput {
 			notify++
 		}
 	}
-	if used != s.used || notify != p.rates.operationalNotify || used > len(s.records) || used > p.workUsed() || p.workUsed() > p.params.SSDPQueue || p.workUsed() < 0 {
-		t.Fatal("Q conservation", used, notify, p.workUsed())
+	if used != s.used || notify != p.rates.operationalNotify || used > len(s.records) || live > p.workUsed() || p.workUsed() > p.params.SSDPQueue || p.workUsed() < 0 {
+		t.Fatal("Q conservation", used, live, notify, p.workUsed())
+	}
+	if live < used && s.remaining == 0 && !p.progress(0).Runnable {
+		t.Fatal("completed registry records have no retirement work")
 	}
 }
 func TestCoordinatorSearchResponse(t *testing.T) {

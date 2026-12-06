@@ -26,8 +26,9 @@ type sendRecord struct {
 	wire               []byte // private borrowed native wire, or owned Notify wire until claim
 	endpoint           policy.Endpoint
 	id                 uint64
-	claimed, revoked   bool
 	responseOutcome    SendOutcome
+	claimAt            Tick // full monotone Tick, within the existing record layout
+	claimed, revoked   bool
 	responseHasOutcome bool
 	attemptEvidence    bool // resident evidence, not temporal authority or historical tombstone
 }
@@ -101,10 +102,24 @@ func (s *coordinator) vacant() (int, error) {
 	if s.next == math.MaxUint64 || s.engine.state.seq > math.MaxUint64-3 {
 		return -1, fail(Overflow)
 	}
+	// Native cleanup may have released Q before the registry cursor reached
+	// the matching record. Reuse the authenticated retirement path, not a
+	// second completion predicate. One bounded Q pass also releases completed
+	// Notify mirrors before callers test shared work capacity.
+	first := -1
 	for i := range s.records {
-		if s.records[i].id == 0 {
-			return i, nil
+		if s.records[i].id != 0 {
+			s.retire(i)
 		}
+		if s.engine.state.fault {
+			return -1, fail(Lifecycle)
+		}
+		if s.records[i].id == 0 && first < 0 {
+			first = i
+		}
+	}
+	if first >= 0 {
+		return first, nil
 	}
 	return -1, fail(Full)
 }
@@ -416,6 +431,7 @@ func (c Coordinator) ClaimOnce(now Tick, id SendIntent) (Dispatch, error) {
 		}
 	}
 	packet := Dispatch{intent: id, payload: string(x.wire), deadline: s.deadline(x.native)}
+	x.claimAt = now
 	x.claimed = true
 	x.wire = nil
 	return packet, nil
@@ -443,8 +459,10 @@ func (c Coordinator) Started(now Tick, id SendIntent, actualAt Tick) error {
 	if err != nil {
 		return err
 	}
-	s.noteAttempt(x, now, actualAt)
-	err = s.engine.ObserveAttemptStarted(now, x.grant, actualAt)
+	err = s.noteAttempt(x, now, actualAt)
+	if err == nil {
+		err = s.engine.ObserveAttemptStarted(now, x.grant, actualAt)
+	}
 	s.arm()
 	s.retire(int(id.slot))
 	return err
@@ -479,9 +497,11 @@ func (c Coordinator) Outcome(now Tick, id SendIntent, o SendOutcome) error {
 		err = s.engine.state.rateExpiredAttempt(x.native.kind, x.native.slot, x.native.serial)
 	} else {
 		if o.AttemptKnown && o.Kind != NotSent && o.Kind >= Accepted && o.Kind <= Indeterminate {
-			s.noteAttempt(x, now, o.AttemptAt)
+			err = s.noteAttempt(x, now, o.AttemptAt)
 		}
-		err = s.outcome(now, x, o)
+		if err == nil {
+			err = s.outcome(now, x, o)
+		}
 	}
 	s.arm()
 	s.retire(int(id.slot))
@@ -821,8 +841,14 @@ func (s *coordinator) notifyFull(m policy.Metadata, raw []byte) error {
 // Keep that evidence until registry retirement even if the Bank already retired
 // its lease. It must not be forgotten by a subsequent native NotSent resolver.
 // This flag confers no temporal authority and cannot extend any deadline.
-func (s *coordinator) noteAttempt(x *sendRecord, now, at Tick) {
+func (s *coordinator) noteAttempt(x *sendRecord, now, at Tick) error {
 	p := s.engine.state
+	if at >= 0 && at <= now && at < x.claimAt {
+		// Authentic attempted evidence is retained financially, not promoted
+		// to valid time. In particular it cannot enable a later NotSent refund.
+		x.attemptEvidence = true
+		return p.rateExpiredAttempt(x.native.kind, x.native.slot, x.native.serial)
+	}
 	dispatch := p.rateDispatch(x.native)
 	if r.OutputKind(x.native.kind) == r.WakeOutput {
 		dispatch = p.wake.records[x.native.slot].dispatch
@@ -830,4 +856,5 @@ func (s *coordinator) noteAttempt(x *sendRecord, now, at Tick) {
 	if at >= 0 && at >= dispatch && at <= now {
 		x.attemptEvidence = true
 	}
+	return nil
 }
