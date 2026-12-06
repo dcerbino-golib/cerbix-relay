@@ -71,6 +71,26 @@ shared contract logic remains; fuzz generators do not exhaust every combination.
 Profiling distinguishes cumulative allocations, retained records and heap/RSS;
 no performance threshold or Raspberry Pi throughput guarantee is established.
 
+## Linux transport tests (M3.1)
+
+`internal/transport` portable tests run on every platform. Kernel tests in
+`transport_linux_test.go` run on Linux. Namespace tests also require
+`CERBIX_TRANSPORT_NETTEST=1` and must run only in a disposable network namespace
+prepared by `internal/transport/testdata/netns.sh`, which creates veth pairs with
+documentation addresses and takes one link down. One way to run them, after
+cross-compiling the test binary to the host's Linux architecture with
+`go test -c` and `GOOS=linux CGO_ENABLED=0`:
+
+```sh
+docker run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW \
+  -v "$PWD":/src:ro -v /path/to/bin:/t:ro -w /src/internal/transport \
+  alpine:3 sh /src/internal/transport/testdata/netns.sh /t/transport.test
+```
+
+That evidence is Linux kernel execution in a container, not a Raspberry Pi, a
+real VLAN or a device test. The race detector cannot run on a cross-compiled
+`CGO_ENABLED=0` binary; the portable transport tests run with `-race` on macOS.
+
 ## Future verification
 
 Stateful components need fake clocks, cancellation and bounded queues/timers.

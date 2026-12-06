@@ -1,8 +1,8 @@
 # Functional specification
 
-Status: accepted architecture with implemented M1 components and M2.1–M2.6 pure
-policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition.
-No executable relay or network service is available. Operational integration and device validation below remain
+Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
+policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
+and the M3.1 Linux UDP datagram transport. No executable relay or network service is available yet. Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map
@@ -15,7 +15,8 @@ future acceptance criteria; §6 defines deduplication, §7 defines WoL schedulin
 | WoL | [Exact payload codec](wol-validation.md), MAC policy, standard generation and bounded scheduler | Operational binding and transmission |
 | Static feasibility | [Preflight](preflight.md), joint witnesses and fail-closed gate | Application integration and runtime prerequisites |
 | Static policy/egress | Owned conjunctive selectors, validated filtered output, compact provenance | Operational dispatch authority |
-| SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, accounted admission/reservation and resource/Wake views | Single-owner operational binder and UDP transport |
+| SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, accounted admission/reservation, Coordinator/ClaimOnce and resource/Wake views | Owner event loop (M3.2) |
+| Transport | [Linux UDP sockets](../internal/transport/README.md), attested ingress metadata, Dispatch send and outcome mapping | Event loop wiring, Raspberry Pi validation |
 | Temporal accounting | Bounded packet buckets, escrow ledger and client pinning | Actual attempt attestations and ClaimOnce |
 
 Syntax acceptance, semantic validity, formal Config validity, static feasibility,
@@ -538,7 +539,7 @@ returning Full, so delayed retirement no longer denies Wake or Notify with a fre
 credit. It also remediated M27-F3: attempts timestamped before the ClaimOnce Tick are
 rejected prudentially, without refund. Details are in the
 [service contract](../internal/service/README.md#m27-final-m2-gate-remediation).
-M2 is technically complete in the pure model, pending owner acceptance. M3 must satisfy:
+M2 is complete in the pure model and was accepted by the owner (checkpoint D). M3 must satisfy:
 
 - **T1** A single goroutine owns the Coordinator; all ingress, Claim, facts and
   `Advance` are serialized through it.
@@ -567,3 +568,19 @@ M2 is technically complete in the pure model, pending owner acceptance. M3 must 
 
 Performance work (registry rescan, per-claim copies, fanout cost, Wake Q reserve)
 is deferred until Raspberry Pi measurements. M3/M4/M5 gates remain.
+
+## M3.1 Linux UDP transport
+
+`internal/transport` implements the datagram layer only. The topology is derived
+from the validated configuration for enabled capabilities: at most five exact-bind
+IPv4 sockets, with no wildcard bind and no interface discovery. Opening is
+all-or-nothing. Ingress uses `recvmsg` with `IP_PKTINFO` and `MSG_TRUNC` and builds
+Metadata only after verifying truncation, control data, ifindex, header
+destination and source. Origin comes from a per-datagram kernel bind probe, and
+Local or Unknown origins are rejected. Egress sends only a claimed `Dispatch`:
+exact socket match, `IP_PKTINFO` forcing interface and source, deadline sampled
+immediately before one nonblocking `sendmsg`, explicit errno classification,
+and no retry or routing fallback. This satisfies the transport parts of T3, T5,
+T6 and T7. The owner loop and the T1, T2, T4 and T8 wiring are M3.2. Details,
+options, privileges and resources are in the
+[transport contract](../internal/transport/README.md).

@@ -4,9 +4,9 @@ Selective application-level SSDP and Wake-on-LAN relay between VLANs, written in
 
 **Early development: pure protocol, configuration, static policy and SSDP
 correlation, NOTIFY deduplication, temporal accounting and a pure Wake-on-LAN
-scheduler are composed by a bounded pure service coordinator; M2 is technically
-complete in the pure model (M2.7), pending owner acceptance.
-There is no executable relay, CLI, running service, installation procedure or
+scheduler are composed by a bounded pure service coordinator; M2 is complete in
+the pure model and accepted by the owner (checkpoint D). M3.1 adds a Linux UDP
+datagram transport. There is no executable relay, CLI, running service, installation procedure or
 published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
@@ -41,10 +41,11 @@ no Raspberry Pi deployment or network validation of this Go relay is claimed.
 | `internal/policy` | Owned conjunctive policy, safe SSDP/WoL egress preparation, compact correlation provenance | Operational dispatch authorization |
 | `internal/service` | Pure SSDP pending, pre-seal coalescing, Accepted-only hold/correlation, endpoint fanout, NOTIFY-only deduplication, accounted rate integration, bounded WoL scheduling/cooldown, ClaimOnce coordinator and resource/wake views | Linux UDP transport |
 | `internal/ratelimit` | Bounded fixed-point packet buckets, atomic escrow reservations, client pinning and settlement | Policy authority and transport attestations (ClaimOnce is in service) |
+| `internal/transport` | Linux IPv4 UDP socket topology, kernel-attested ingress metadata, nonblocking Dispatch send and outcome mapping | Event loop, Coordinator fact wiring, CLI (M3.2) |
 
 Syntax, semantics, configuration validity, static feasibility, runtime
-authorization and service availability are different checks. None of the current
-packages opens sockets or grants permission to forward traffic. Configuration
+authorization and service availability are different checks. Only `internal/transport`
+opens sockets (Linux only); no package grants permission to forward traffic. Configuration
 loading reads from a caller-owned reader; it does not inspect the host.
 
 M2.2 correlation and M2.3 NOTIFY deduplication are complete in the pure model.
@@ -111,12 +112,13 @@ internal/preflight/    static configuration feasibility
 internal/policy/       static authorization, egress and compact provenance
 internal/ratelimit/    pure temporal buckets, escrow and bounded ledger
 internal/service/      pure correlation, NOTIFY dedup, accounting and WoL scheduler
+internal/transport/    Linux UDP sockets, ingress metadata and Dispatch send
 configs/example.json  synthetic example, not production configuration
 docs/                  contracts and validation documentation
 docs/adr/              accepted decisions and their evolution
 ```
 
-The planned command, transport and deployment directories are
+The planned command and deployment directories are
 not created until needed. There are no systemd or firewall deployment templates.
 
 ## Development and verification
@@ -165,8 +167,8 @@ commands, evidence boundaries and future gates.
 |---|---|---|
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
-| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Technically complete (M2.1–M2.7); pending owner acceptance |
-| M3 | Linux transport and integration | Not started |
+| M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
+| M3 | Linux transport and integration | In progress; M3.1 UDP transport implemented, M3.2 event loop next |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
@@ -178,7 +180,7 @@ ClaimOnce. The coordinator privately authenticates native work, ledger, exact
 wire and endpoint; mutable Offer backing is not exposed. Started/outcome/return/
 closure remain distinct, and Shutdown preserves borrowed ownership. SSDP O-R3-1
 is resolved without changing Wake W7-R. Stale-after-retirement observations remain
-limited without tombstones. Checkpoint D is not proposed.
+limited without tombstones. Checkpoint D records the M2 closure.
 Linux binding, truthful attestations, privileges and hardware calibration remain
 M3/M4/M5 gates; no running relay or production readiness is claimed.
 
