@@ -1,16 +1,27 @@
-# Deployment (M4.1: identity, capabilities, systemd)
+# Deployment (M4.1–M4.2: identity, systemd, firewall guard, interfaces)
 
-Status: M4.1 example, **not production ready**. The firewall guard and the
-interface/VLAN readiness contract (M4.2) and the installation, upgrade and
-rollback procedures (M4.3) do not exist yet. Nothing here has been verified on a
-Raspberry Pi or its kernel.
+Status: M4.2 example, **not production ready**. Installation, upgrade and
+rollback (M4.3) do not exist yet. Nothing here has been verified on a Raspberry
+Pi, its kernel, its systemd or its NetworkManager; all evidence comes from
+disposable Linux ARM64 containers.
 
-Files:
+Files (all synthetic, documentation addresses only):
 
 - [`deploy/systemd/cerbix-relay.service`](../deploy/systemd/cerbix-relay.service):
-  example unit, intentionally without an `[Install]` section.
+  the relay unit, bound to the guard and interface units.
+- [`deploy/systemd/cerbix-relay-guard.service`](../deploy/systemd/cerbix-relay-guard.service):
+  loads the persistent nftables guard; it has no `ExecStop`.
+- [`deploy/systemd/cerbix-relay-interfaces.service`](../deploy/systemd/cerbix-relay-interfaces.service):
+  activates the protected VLAN profiles through NetworkManager.
 - [`deploy/systemd/cerbix-relay.sysusers`](../deploy/systemd/cerbix-relay.sysusers):
   `systemd-sysusers` definition of the service identity.
+- [`deploy/nftables/cerbix-relay.nft`](../deploy/nftables/cerbix-relay.nft):
+  guard generated from `configs/example.json` (a golden test keeps it current).
+- [`deploy/libexec/cerbix-relay-ready`](../deploy/libexec/cerbix-relay-ready) and
+  [`deploy/libexec/cerbix-relay-nm`](../deploy/libexec/cerbix-relay-nm): bounded
+  readiness check and NetworkManager activation (POSIX `sh`).
+- [`deploy/networkmanager/`](../deploy/networkmanager/): example manually
+  activated VLAN profiles and `interfaces.env`.
 
 ## Service identity
 
@@ -30,6 +41,9 @@ cache directory and no PID file; logs go to journald.
 | `/usr/local/bin/cerbix-relay` | `root:root` | `0755` |
 | `/etc/cerbix-relay/` | `root:cerbix-relay` | `0750` |
 | `/etc/cerbix-relay/config.json` | `root:cerbix-relay` | `0640` |
+| `/etc/cerbix-relay/guard.nft` | `root:root` | `0644` |
+| `/etc/cerbix-relay/interfaces.env` | `root:root` | `0644` |
+| `/usr/local/libexec/cerbix-relay/cerbix-relay-ready`, `cerbix-relay-nm` | `root:root` | `0755` |
 
 The service user can read the configuration but cannot write it, its directory
 or the executable. Other unprivileged users cannot read the configuration. Keep
@@ -69,7 +83,9 @@ affect every process on the host.
 |---|---|---|
 | `Type=` | `exec` | Started only when the executable runs; the relay does not notify readiness |
 | `User=`, `Group=` | `cerbix-relay` | Dedicated non-root identity |
-| `ExecStartPre=` | `--check-config --config …` | Rejects an invalid configuration before the relay starts |
+| `ExecStartPre=` | `+cerbix-relay-ready`, then `--check-config --config …` | Refuses to start without the live guard and ready interfaces (as root, read-only); rejects an invalid configuration |
+| `BindsTo=`, `After=` | guard and interface units | See [Firewall and interface lifecycle](#firewall-and-interface-lifecycle) |
+| `[Install]` | `WantedBy=multi-user.target` | Enableable since M4.2 |
 | `ExecStart=` | `--config /etc/cerbix-relay/config.json` | Fixed configuration path |
 | `Restart=` | `on-failure`, `RestartSec=5s` | Recovers from operational failures |
 | `StartLimitIntervalSec=`, `StartLimitBurst=` | `300`, `5` | At most 5 starts in 5 minutes, then the unit stays failed |
@@ -112,23 +128,191 @@ Intentionally omitted:
   Coordinator fault exits 1. systemd restarts it at most 5 times in 5 minutes.
 - `systemctl stop` sends SIGTERM; the relay closes its sockets, logs its
   counters and the Wake termination summary, and exits 0.
-- The relay does not detect interface removal at runtime (F2, M4.2).
+- A runtime topology change (see [Interface failure at runtime](#interface-failure-at-runtime-f2))
+  exits 1. The `ExecStartPre` readiness check then refuses every restart until
+  the guard and the interfaces are valid again.
 
-## External firewall and interface dependency
+## Persistent nftables guard
 
-The relay must not run unless the persistent fail-closed firewall guard is
-loaded and the configured interfaces are ready. That contract is M4.2. Until
-then the unit:
+The guard is an external firewall table, `table inet cerbix_relay`, generated
+from the validated configuration and loaded by its own unit. The relay never
+reads or changes nftables.
 
-- has **no `[Install]` section**, so it cannot be enabled at boot;
-- orders after `network-online.target` only as a convenience.
-  `network-online.target` does **not** prove that the firewall guard or the VLAN
-  interfaces are ready;
-- reserves the place where M4.2 must add `Requires=`/`After=` (or `BindsTo=`)
-  dependencies on the firewall guard and interface readiness units.
+```sh
+cerbix-relay --print-nftables --config /etc/cerbix-relay/config.json > guard.nft
+# review, then install as /etc/cerbix-relay/guard.nft (root:root 0644)
+```
 
-The firewall must protect the host independently of the relay, including while
-it is stopped or crashed and during reboot ([ADR-0006](adr/ADR-0006-security-firewall.md)).
+`--print-nftables` validates the configuration exactly like `--check-config` and
+writes the ruleset to stdout; an invalid configuration exits 2 and prints
+nothing, an inert one exits 2 ("no guard to generate"). The example in
+[`deploy/nftables/cerbix-relay.nft`](../deploy/nftables/cerbix-relay.nft) is
+generated from `configs/example.json`.
+
+### Rules
+
+Base chains at priority `filter - 10` with `policy accept` send only traffic of
+the two protected interfaces into the protected chains, so the guard never
+changes traffic of the management interface, Tailscale, Docker or any other
+interface. In nftables a drop in any table is final while an accept is not, so
+the guard can only remove traffic: rules of other tables still apply to what it
+accepts.
+
+| Hook | Protected interfaces | Accepted | Everything else |
+|---|---|---|---|
+| input | client, device | client M-SEARCH from `client_sources` to 239.255.255.250:1900; device NOTIFY from the configured devices to the group; device responses from those devices to `device address:query_port`; client Wake from `client_sources` to the client broadcast address and Wake port; IGMP; DHCP replies only on interfaces listed in `dhcp_interfaces` | counted drop; IPv6 dropped |
+| forward | in or out | nothing | counted drop |
+| output | client, device | packets of uid `cerbix-relay` with the exact relay source address and port and destination; IGMP; DHCP requests only on `dhcp_interfaces` | counted drop; IPv6 dropped |
+
+- Rules list only the families of messages enabled in the configuration
+  (SSDP-only and Wake-only topologies produce fewer rules).
+- The empty set `dhcp_interfaces` exists for profiles that obtain their address by
+  DHCP; the example profiles use static addresses. To opt in, add the elements
+  **in `guard.nft` itself** (`elements = { "client0" }` inside the set) and reload
+  the guard unit. The table comment is unchanged, so the readiness check still
+  accepts the table, and every atomic reload keeps the elements. An element
+  added at runtime with `nft add element` is lost at the next reload, and
+  regenerating `guard.nft` with `--print-nftables` drops the opt-in, so repeat
+  it after every regeneration. The DHCP lease must still give the exact
+  configured address and prefix, or readiness fails. ARP is not filtered by an
+  `inet` table and is not affected.
+- Other processes on the host cannot send through the protected interfaces;
+  root processes are not exempt (the `meta skuid` match is the relay identity).
+- The table comment `cerbix-relay guard sha256:<digest>` identifies the generated
+  text. The readiness check compares it with the ruleset generated from the
+  current configuration, so a configuration changed without reloading the guard
+  is refused. It is a label, **not an integrity check** of the live rules:
+  rules edited inside the table keep the comment, and anyone able to load
+  rules can copy it.
+
+### Atomic updates and failure behavior
+
+The file begins with `table inet cerbix_relay` / `delete table inet
+cerbix_relay` and then defines the table. `nft -f` applies a file as one
+transaction: the table is created if missing, replaced otherwise, and a file
+with any error (syntax, unknown user, failure late in the file) is rejected as a
+whole while the previous table stays active. Repeated loads are idempotent. The
+file never flushes the ruleset, never deletes another table and never changes
+a global policy or a sysctl (including forwarding).
+
+`cerbix-relay-guard.service` is a `oneshot` with `RemainAfterExit=yes`,
+`ExecStart=` and `ExecReload=` both `nft -f /etc/cerbix-relay/guard.nft`, and
+**no `ExecStop`**. Stopping or failing the guard unit, stopping or crashing the
+relay and restarting either keep the table loaded; only an explicit
+administrative `nft delete table inet cerbix_relay` removes it, and it should be
+done only after `cerbix-relay-interfaces.service` is stopped and the VLANs are
+down. A failed reload leaves the previous rules active and the unit's previous
+state unchanged.
+
+Limitations: the guard does not protect against a privileged administrator, who
+can delete or edit the table. The digest identifies generated text, not the
+live rules: a manual edit inside the table is not detected. A table deleted
+while the relay runs is detected only at the next start (the relay cannot read
+nftables and has no `CAP_NET_ADMIN`). Persistence across reboot comes from the
+guard unit loading at early boot, not from the kernel; it has not been tested on
+a real reboot.
+
+## Firewall and interface lifecycle
+
+```text
+sysinit.target
+ └─ cerbix-relay-guard.service      oneshot, no ExecStop, DefaultDependencies=no,
+      │                             Before=network-pre.target, WantedBy=sysinit.target
+      │ BindsTo + After
+ cerbix-relay-interfaces.service    oneshot; After/Wants NetworkManager.service
+      │   ExecStartPre  cerbix-relay-ready --guard-only
+      │   ExecStart     cerbix-relay-nm up
+      │   ExecStartPost cerbix-relay-ready
+      │   ExecStopPost  cerbix-relay-nm down
+      │ BindsTo + After (and BindsTo + After the guard)
+ cerbix-relay.service               WantedBy=multi-user.target
+          ExecStartPre=+ cerbix-relay-ready, then --check-config, then the relay
+```
+
+- **Guard first.** The guard loads before `network-pre.target`, so before
+  NetworkManager brings up connections. The interface unit's `ExecStartPre`
+  checks the live table, not the unit's active state.
+- **VLAN activation.** The protected VLAN profiles must be manually activated
+  (`connection.autoconnect=no`); NetworkManager never brings them up by itself.
+  `cerbix-relay-nm up` refuses a profile whose interface name is not in the live
+  guard or that has autoconnect enabled, activates the profiles in order and, if
+  one fails, deactivates all of them (partial activation reconciled to "all
+  down") and fails the unit. `down` deactivates only the listed profiles.
+- **Guard failure.** If the guard fails to load, `BindsTo=` prevents the
+  interface and relay units from starting: no VLAN is activated and no relay
+  runs. Stopping the guard unit stops both dependents (the VLANs are
+  deactivated) while the table stays loaded.
+- **Relay start.** `BindsTo=` both units plus the root `ExecStartPre=+` readiness
+  check (live guard carrying the identifier of the current configuration, all three hooks,
+  `ip_nonlocal_bind=0`, each interface up with its exact address/prefix, bounded
+  at 15 s). A manual `systemctl start`, a restart and `Restart=on-failure` all
+  pass through the check; `--job-mode=ignore-requirements` was also refused.
+- **Relay stop or crash** does not touch the guard or the VLANs.
+- **Management networking** is independent: no unit orders against, binds to or
+  restarts NetworkManager connections other than the listed profiles, and
+  `network-online.target` is not used as a readiness proof.
+- **Shutdown.** The relay stops first (reverse ordering), then the interface unit
+  deactivates the profiles; the guard has no stop action, so the table remains
+  until the kernel stops.
+
+Install `cerbix-relay-guard.service` and `cerbix-relay.service` with `systemctl
+enable`; the interface unit is pulled in by the relay. The readiness script
+generates the expected ruleset as the service user through `setpriv` (util-linux).
+The installation itself, file ownership and rollback are M4.3.
+
+## Interface failure at runtime (F2)
+
+The relay checks its topology on the owner goroutine every `TopologyInterval`
+(1 s) and immediately after an attempted send fails with `ENODEV`, `ENXIO`,
+`ENETDOWN`, `EADDRNOTAVAIL` or `ENETUNREACH` (after that outcome is recorded).
+A check fails when an interface is missing, has been replaced (different index),
+is administratively down, lacks the exact configured IPv4 address/prefix, or when
+`ip_nonlocal_bind` is no longer 0. A failure closes the transport, logs
+"interface topology changed" and exits 1; there is no rebinding or fallback. The
+restart is gated by the readiness check above, so the relay does not resume
+until the topology is valid again.
+
+Detection is not instantaneous or atomic: a change is seen within about one
+interval (measured ~1.0 s for removal; ~4 ms for a link-down detected by a failed
+send), and packets received or sent in that window follow the old state.
+Carrier loss (`IFF_RUNNING`) alone is not treated as a topology change.
+
+## Kernel receive-queue drops (F3)
+
+Each ingress socket enables `SO_RXQ_OVFL`. The kernel then attaches its
+cumulative per-socket drop count (a uint32) to received datagrams. The relay
+converts it with modular differences into a 64-bit total per socket role, so a
+wraparound is counted correctly. These drops are kept apart from malformed
+packets, policy denials, rate denials and send outcomes.
+
+- A warning "kernel receive queue drops" is logged when a role's total reaches a
+  new power of two; the counters (`client_ssdp`, `device_ssdp`, `device_query`,
+  `client_wake`) are part of the summary logged at shutdown. No per-packet log.
+- Drops become visible only with the next datagram received on that socket; a
+  drop at the end of a burst stays invisible until traffic resumes.
+- Only drops caused by a full socket receive queue are counted; drops elsewhere
+  (NIC, IP layer, firewall) are not attributable to a socket.
+- `RcvbufErrors` in `/proc/net/snmp` and the drop column of `/proc/net/udp` are
+  host- or namespace-wide diagnostic evidence only.
+- The option needs no privilege. Control data that is truncated or malformed is
+  not trusted for the counter.
+
+## Migration from an existing guard (conceptual; performed in M4.3/M5)
+
+An existing hand-made guard whose unit deletes its table in `ExecStop` loses
+protection whenever the unit stops. Replacing it must never open a window:
+
+1. Load the new `inet cerbix_relay` table first (it coexists with the old one;
+   both can only drop).
+2. Switch the VLAN profiles to manual activation and to the
+   `cerbix-relay-interfaces.service` dependency chain.
+3. Only then remove the old table and its unit's auto-deletion, explicitly.
+4. Keep the management interface, its default route and existing Tailscale and
+   Docker rules untouched; check the whole ruleset before and after.
+5. Do not enable a distribution `nftables.service` whose configuration flushes
+   the ruleset; it would remove every table, including Docker's and Tailscale's.
+
+The exact procedure, its rollback and its verification on the target are M4.3/M5.
 
 ## Verification status (M4.1)
 
@@ -152,3 +336,33 @@ Not verified: the Raspberry Pi kernel and its systemd version, boot ordering, th
 firewall guard and interface readiness, reboot persistence and unprivileged
 (non-`--privileged`) container behavior. Running the unit on the target remains
 a Raspberry Pi verification obligation.
+
+## Verification status (M4.2)
+
+Verified in a disposable Docker Desktop Linux ARM64 container (Debian trixie,
+systemd 257, nftables 1.1.3, NetworkManager 1.52.1, kernel 7.0 linuxkit;
+privileged, `--network none`, udev inactive, NetworkManager managing synthetic
+VLANs on a veth parent, documentation addresses only), with Go 1.27.4 and
+Go 1.26.0 builds:
+
+- `systemd-analyze verify` passes for the three units.
+- Repeated guard start, restart and reload give one identical table; syntax
+  errors, an unknown user and a late error are rejected with the previous table
+  unchanged; unrelated tables are untouched; stopping the guard keeps the table.
+- Guard missing or failed: no VLAN activation and no relay. Ordered start
+  guard → interfaces → relay; the relay runs as the service user with only
+  `CAP_NET_BIND_SERVICE` and `NoNewPrivs`.
+- Authorized SSDP and Wake pass; unauthorized input and forwarding are dropped
+  (counters increase); another process cannot send through the protected
+  interfaces (`EPERM`).
+- Relay stop, SIGKILL with automatic restart and manual restart keep the table;
+  readiness refuses a start without the live table; an unprotected profile name,
+  autoconnect and partial activation are refused or reconciled.
+- Interface removal (detected in ~1.0 s), replacement and address removal make the
+  relay exit 1; restarts are refused until the interfaces are valid again.
+- A Wake flood produced kernel receive-queue drops that the relay reported for
+  `client_wake`, equal to the namespace-wide `/proc/net/udp` drop count.
+
+Not verified: the Raspberry Pi kernel, systemd and NetworkManager, real reboot
+and boot ordering with udev, a non-privileged environment, coexistence with the
+real Tailscale and Docker rules, and the migration from an existing guard.

@@ -1,0 +1,75 @@
+#!/bin/sh
+# Activates or deactivates the protected VLAN profiles with NetworkManager
+# (M4.2). Usage: cerbix-relay-nm up|down
+# CERBIX_RELAY_NM_PROFILES lists the profile names (space separated, no
+# spaces inside names); the profiles must have connection.autoconnect=no.
+#   up:   refuses profiles whose interface is not protected by the live guard
+#         or that NetworkManager could autoconnect; then activates every
+#         profile in order; if one fails, deactivates all of
+#         them (partial activation is reconciled to "all down") and exits 1.
+#   down: deactivates every active profile; never touches other connections.
+# It changes nothing else: no firewall, routes outside the profiles, sysctls
+# or other NetworkManager connections. No eval or temporary files; profile
+# names are split on whitespace with globbing disabled and passed as single
+# quoted arguments.
+set -uf
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+PROFILES=${CERBIX_RELAY_NM_PROFILES:?CERBIX_RELAY_NM_PROFILES is required}
+WAIT=${CERBIX_RELAY_NM_WAIT:-30}
+
+active() {
+	nmcli -t -f NAME connection show --active | grep -qxF "$1"
+}
+
+down_all() {
+	rc=0
+	for p in $PROFILES; do
+		if active "$p"; then
+			nmcli --wait "$WAIT" connection down id "$p" >/dev/null || rc=1
+		fi
+	done
+	return $rc
+}
+
+# precheck refuses, before activating anything, a profile that could come up
+# unprotected: its interface name must be listed in the live guard's input
+# chain, and NetworkManager must not autoconnect it.
+precheck() {
+	chain=$(nft list chain inet cerbix_relay input 2>/dev/null) || {
+		echo "cerbix-relay-nm: guard table inet cerbix_relay is absent" >&2
+		return 1
+	}
+	for p in $PROFILES; do
+		name=$(nmcli -g connection.interface-name connection show id "$p") || return 1
+		auto=$(nmcli -g connection.autoconnect connection show id "$p") || return 1
+		if [ -z "$name" ] || ! printf '%s\n' "$chain" | grep -qF "\"$name\""; then
+			echo "cerbix-relay-nm: profile $p interface \"$name\" is not protected by the guard" >&2
+			return 1
+		fi
+		if [ "$auto" != "no" ]; then
+			echo "cerbix-relay-nm: profile $p must have connection.autoconnect=no" >&2
+			return 1
+		fi
+	done
+}
+
+case "${1:-}" in
+up)
+	precheck || exit 1
+	for p in $PROFILES; do
+		if ! nmcli --wait "$WAIT" connection up id "$p" >/dev/null; then
+			echo "cerbix-relay-nm: activation of $p failed; deactivating all protected profiles" >&2
+			down_all
+			exit 1
+		fi
+	done
+	;;
+down)
+	down_all || { echo "cerbix-relay-nm: deactivation incomplete" >&2; exit 1; }
+	;;
+*)
+	echo "usage: cerbix-relay-nm up|down" >&2
+	exit 2
+	;;
+esac

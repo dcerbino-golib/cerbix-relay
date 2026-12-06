@@ -3,6 +3,7 @@ package transport
 import (
 	"errors"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
@@ -35,6 +36,8 @@ type Socket struct {
 	buf     []byte // exactly RecvLimit bytes
 	oob     []byte
 	origin  func(netip.Addr) policy.Origin
+	drops   dropCounter   // reader goroutine only
+	dropped atomic.Uint64 // published copy of drops.total
 }
 
 func (s *Socket) Spec() SocketSpec { return s.spec }
@@ -56,12 +59,34 @@ func (s *Socket) Receive() (Datagram, error) {
 	if err != nil {
 		return Datagram{}, err
 	}
+	s.observeDrops(f)
 	m, err := s.spec.metadata(s.ifindex, f, wordSize, s.origin)
 	if err != nil {
 		return Datagram{}, err
 	}
 	return Datagram{Metadata: m, Payload: s.buf[:f.n]}, nil
 }
+
+// observeDrops records the kernel receive-queue drop count carried by any
+// received datagram whose control data is intact, including datagrams that
+// are rejected afterwards: the count is a fact about the socket, not about
+// the datagram. Truncated or malformed control data is never trusted.
+func (s *Socket) observeDrops(f ingressFacts) {
+	if f.ctrunc {
+		return
+	}
+	if c, bad := parseControl(f.oob, wordSize); bad == 0 && c.hasDrops {
+		if s.drops.observe(c.drops) != 0 {
+			s.dropped.Store(s.drops.total)
+		}
+	}
+}
+
+// KernelDrops returns the datagrams the kernel dropped because this socket's
+// receive queue was full (SO_RXQ_OVFL), as observed so far. A drop becomes
+// visible only when a later datagram is received on the same socket. It is
+// safe to call from any goroutine.
+func (s *Socket) KernelDrops() uint64 { return s.dropped.Load() }
 
 // SetReadDeadline bounds a blocked Receive (for orderly shutdown in M3.2).
 func (s *Socket) SetReadDeadline(t time.Time) error { return s.conn.setReadDeadline(t) }

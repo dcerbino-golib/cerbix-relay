@@ -13,10 +13,13 @@ M3.4-F/M3.4-F2 load remediations ([ADR-0010](docs/adr/ADR-0010-cleanup-convergen
 fixed-point cleanup, isolated Wake budget and capacity; see
 [testing](docs/testing.md#executable-integration-and-load-m34)). M4 (security and
 deployment) is in progress: M4.1 provides a non-root service identity, a
-`CAP_NET_BIND_SERVICE`-only capability model and an example systemd unit
-([deployment](docs/deployment.md)), verified only in a disposable container. It
-is not production ready and has not been measured on a Raspberry Pi: there is no
-firewall integration, installation procedure or published release.** The first proposed release is v0.1.0, using
+`CAP_NET_BIND_SERVICE`-only capability model and an example systemd unit;
+M4.2 adds a persistent nftables guard generated from the configuration, a
+guard → interfaces → relay systemd dependency chain, runtime interface
+topology checks and kernel receive-queue drop counters
+([deployment](docs/deployment.md)), all verified only in disposable containers.
+It is not production ready and has not been measured on a Raspberry Pi: there is
+no installation procedure (M4.3) or published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
 ## Purpose and boundaries
@@ -126,13 +129,19 @@ internal/service/      pure correlation, NOTIFY dedup, accounting and WoL schedu
 internal/transport/    Linux UDP sockets, ingress metadata and Dispatch send
 internal/relay/        runtime owner loop connecting transport and Coordinator
 configs/example.json  synthetic example, not production configuration
-deploy/systemd/        example unit and sysusers identity (not production ready)
+deploy/systemd/        example units (guard, interfaces, relay) and sysusers identity
+deploy/nftables/       guard ruleset generated from configs/example.json
+deploy/libexec/        readiness and NetworkManager activation scripts
+deploy/networkmanager/ synthetic manually activated VLAN profiles
+internal/nftguard/     nftables guard generator (--print-nftables)
 docs/                  contracts and validation documentation
 docs/adr/              accepted decisions and their evolution
 ```
 
-`deploy/systemd/` holds an example unit without an `[Install]` section and the
-service identity; there are no firewall templates yet (M4.2).
+`deploy/` holds synthetic templates, not production configuration: the guard,
+interface and relay units, the generated guard ruleset, the readiness and
+NetworkManager scripts and example VLAN profiles. Installation, upgrade and
+rollback are M4.3 ([deployment](docs/deployment.md)).
 
 ## Development and verification
 
@@ -178,6 +187,7 @@ go build -ldflags "-X main.version=vX.Y.Z" ./cmd/cerbix-relay   # version inject
 cerbix-relay --help
 cerbix-relay --version
 cerbix-relay --check-config --config /path/to/config.json
+cerbix-relay --print-nftables --config /path/to/config.json   # guard ruleset
 cerbix-relay --config /path/to/config.json   # runs until SIGINT/SIGTERM
 ```
 
@@ -189,6 +199,10 @@ cerbix-relay --config /path/to/config.json   # runs until SIGINT/SIGTERM
   topology. It opens no socket and needs no privileges. It does not verify that
   interfaces exist, kernel privileges or network interoperability. A valid inert
   configuration (`{"schema_version": 1}`) is accepted.
+- **`--print-nftables`.** It validates the configuration like `--check-config`
+  and prints the persistent nftables guard for its topology
+  ([deployment](docs/deployment.md#persistent-nftables-guard)). It changes
+  nothing; an inert configuration has no guard and exits 2.
 - **Diagnostics.** They show only a closed reason and a schema path, never
   configuration values or argument contents.
 - **Logs.** Structured `log/slog` text goes to stderr, at the level set by
@@ -198,7 +212,7 @@ cerbix-relay --config /path/to/config.json   # runs until SIGINT/SIGTERM
   | Code | Meaning |
   |---|---|
   | 0 | Help, version, valid check or orderly shutdown |
-  | 1 | Operational startup or runtime failure, including a Coordinator fault |
+  | 1 | Operational startup or runtime failure, including a Coordinator fault or an interface topology change |
   | 2 | Invalid arguments or configuration |
 
 - **Not provided:** daemonization, PID file and hot reload. Restart on failure is
@@ -220,7 +234,7 @@ for the [systemd unit](docs/deployment.md); target-kernel verification is pendin
 - [SSDP validation](docs/ssdp-validation.md): syntax, semantic matrix and URL subset.
 - [WoL validation](docs/wol-validation.md): payload formats and API boundaries.
 - [Static preflight](docs/preflight.md): capabilities, coverage and gate.
-- [Deployment](docs/deployment.md): service identity, capabilities and example systemd unit (M4.1).
+- [Deployment](docs/deployment.md): service identity, capabilities, systemd units, firewall guard and interface lifecycle (M4.1–M4.2).
 - [Architecture decisions](docs/adr/ADR-0001-go-platforms.md), including [preflight ADR](docs/adr/ADR-0009-semantic-preflight.md) and [cleanup convergence and Wake isolation ADR](docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md).
 - [Contributor and agent instructions](AGENTS.md).
 
@@ -232,7 +246,7 @@ for the [systemd unit](docs/deployment.md); target-kernel verification is pendin
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
 | M3 | Linux transport and integration | Completed (M3.1–M3.4, M3.4-F, M3.4-F2); accepted by the owner. Verified in Linux ARM64 containers, not on Raspberry Pi |
-| M4 | Security and deployment: non-root identity, capabilities, systemd, fail-closed firewall, interface lifecycle | In progress: M4.1 identity, capabilities and example unit (container-verified); M4.2 firewall/interfaces and M4.3 install/upgrade/rollback pending |
+| M4 | Security and deployment: non-root identity, capabilities, systemd, fail-closed firewall, interface lifecycle | In progress: M4.1 identity, capabilities and unit; M4.2 firewall guard, interface lifecycle, F2/F3 (container-verified, awaiting owner review); M4.3 install/upgrade/rollback pending |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
 Go 1.26.0 is the verified minimum for the current pure components. The M2.7

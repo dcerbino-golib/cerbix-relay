@@ -140,12 +140,14 @@ type fakeSource struct {
 	// when Receive returns (the reader is about to block on the handoff).
 	handoffs *atomic.Int64
 	readyAt  atomic.Int64
+	kernel   atomic.Uint64 // simulated SO_RXQ_OVFL total (KernelDrops)
 }
 
 func newSource(spec transport.SocketSpec, backlog int) *fakeSource {
 	return &fakeSource{spec: spec, q: make(chan queued, backlog), buf: make([]byte, max(spec.RecvLimit, transport.MaxWakeDatagram)), closed: make(chan struct{})}
 }
 func (s *fakeSource) Spec() transport.SocketSpec { return s.spec }
+func (s *fakeSource) KernelDrops() uint64        { return s.kernel.Load() }
 func (s *fakeSource) Receive() (transport.Datagram, error) {
 	select {
 	case p := <-s.q:
@@ -201,6 +203,8 @@ type fakeLink struct {
 	seen    map[service.SendIntent]int
 	n       int
 	closes  atomic.Int32
+	topo    atomic.Pointer[error] // CheckTopology result; nil means valid
+	checks  atomic.Int64
 }
 
 func (l *fakeLink) Sources() []source {
@@ -209,6 +213,13 @@ func (l *fakeLink) Sources() []source {
 		out[i] = s
 	}
 	return out
+}
+func (l *fakeLink) CheckTopology() error {
+	l.checks.Add(1)
+	if e := l.topo.Load(); e != nil {
+		return *e
+	}
+	return nil
 }
 func (l *fakeLink) Close() error {
 	l.closes.Add(1)
@@ -272,6 +283,7 @@ type harness struct {
 	ahead                         atomic.Int64 // receives observed ahead of processing
 	unfair                        atomic.Int64 // ready readers kept waiting too long
 	order                         []transport.SocketRole
+	watch                         chan time.Time // manual topology ticks
 	orderMu                       sync.Mutex
 }
 
@@ -341,7 +353,7 @@ func (h *harness) start(ctx context.Context) {
 	h.done = make(chan error, 1)
 	d := deps{log: slog.New(slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})), clock: h.clock,
 		open:    func(config.Config) (link, error) { return h.link, nil },
-		observe: h.observe}
+		observe: h.observe, watch: h.watch}
 	go func() { h.done <- run(ctx, h.cfg, d) }()
 	h.waitFor("startup idle", func() bool { return h.idle.Load() > 0 })
 }

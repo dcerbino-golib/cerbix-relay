@@ -1,0 +1,31 @@
+# Activation of the protected VLAN interfaces for cerbix-relay (M4.2), with
+# NetworkManager profiles that have connection.autoconnect=no.
+#
+# - Starts only after the guard unit, and only if the live guard table exists
+#   with its hooks and carries the identifier generated from the current
+#   configuration (readiness check, not the guard unit state; the identifier
+#   is not an integrity check of the live rules).
+# - Activates the profiles listed in /etc/cerbix-relay/interfaces.env; a
+#   partial failure deactivates all of them.
+# - Verifies the activated interfaces against the configuration; a mismatch
+#   fails the unit and deactivates them.
+# - Stopping it, or the guard unit stopping, deactivates the profiles. The
+#   firewall table is never removed. Management networking is not touched.
+
+[Unit]
+Description=cerbix-relay protected VLAN interfaces (NetworkManager)
+Documentation=https://github.com/dcerbino-golib/cerbix-relay/blob/main/docs/deployment.md
+BindsTo=cerbix-relay-guard.service
+After=cerbix-relay-guard.service NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/cerbix-relay/interfaces.env
+ExecStartPre=/usr/local/libexec/cerbix-relay/cerbix-relay-ready --guard-only
+ExecStart=/usr/local/libexec/cerbix-relay/cerbix-relay-nm up
+ExecStartPost=/usr/local/libexec/cerbix-relay/cerbix-relay-ready
+# Runs after a normal stop and after any failed start: always deactivate.
+ExecStopPost=/usr/local/libexec/cerbix-relay/cerbix-relay-nm down
+TimeoutStartSec=150

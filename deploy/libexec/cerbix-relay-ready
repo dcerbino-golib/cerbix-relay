@@ -1,0 +1,69 @@
+#!/bin/sh
+# cerbix-relay readiness check (M4.2). Read-only; run as root by systemd
+# (ExecStartPre=+ / ExecStartPost=). Within a bounded time it verifies that:
+#   - the live table inet cerbix_relay exists with its input, forward and
+#     output hooks and carries the identifier of the ruleset generated from
+#     the CURRENT configuration (the unit's active state is not trusted).
+#     The identifier is a label in the table comment, NOT an integrity check:
+#     rules edited inside the table keep it, and anyone able to load rules
+#     can copy it;
+#   - net.ipv4.ip_nonlocal_bind is 0;
+#   - unless --guard-only: each protected interface is administratively up
+#     with exactly the configured IPv4 address/prefix.
+# The ruleset is generated as the unprivileged service user. Exit 0 when
+# ready, 1 otherwise. It never changes the firewall, interfaces or sysctls.
+# No eval, no temporary files; configuration-derived values are used only as
+# quoted arguments or fixed-string comparisons.
+set -euf
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+CONFIG=${CERBIX_RELAY_CONFIG:-/etc/cerbix-relay/config.json}
+BIN=${CERBIX_RELAY_BIN:-/usr/local/bin/cerbix-relay}
+SERVICE_USER=${CERBIX_RELAY_USER:-cerbix-relay}
+TIMEOUT=${CERBIX_RELAY_READY_TIMEOUT:-15}
+GUARD_ONLY=0
+case "${1:-}" in
+--guard-only) GUARD_ONLY=1 ;;
+"") ;;
+*) echo "usage: cerbix-relay-ready [--guard-only]" >&2; exit 2 ;;
+esac
+
+fail() {
+	echo "cerbix-relay-ready: not ready: $*" >&2
+	exit 1
+}
+
+rules=$(setpriv --reuid="$SERVICE_USER" --regid="$SERVICE_USER" --clear-groups --no-new-privs \
+	"$BIN" --print-nftables --config "$CONFIG") || fail "cannot derive the guard from the configuration"
+want=$(printf '%s\n' "$rules" | sed -n 's/^[[:space:]]*comment "\(cerbix-relay guard sha256:[0-9a-f]\{64\}\)"$/\1/p')
+[ -n "$want" ] || fail "generated ruleset has no guard identifier"
+ifaces=$(printf '%s\n' "$rules" | sed -n 's/^# cerbix-relay-ready: interface \([A-Za-z0-9._-]\{1,15\}\) \([0-9.]\{7,15\}\/[0-9]\{1,2\}\) up$/\1 \2/p')
+[ "$(printf '%s\n' "$ifaces" | grep -c .)" -eq 2 ] || fail "generated ruleset does not list two interfaces"
+
+reason=""
+ready() {
+	live=$(nft list table inet cerbix_relay 2>/dev/null) || { reason="guard table inet cerbix_relay is absent"; return 1; }
+	printf '%s\n' "$live" | grep -qF "comment \"$want\"" || { reason="guard table identifier does not match the current configuration"; return 1; }
+	for hook in "hook input" "hook forward" "hook output"; do
+		printf '%s\n' "$live" | grep -qF "$hook" || { reason="guard chain missing: $hook"; return 1; }
+	done
+	[ "$(cat /proc/sys/net/ipv4/ip_nonlocal_bind)" = 0 ] || { reason="net.ipv4.ip_nonlocal_bind is not 0"; return 1; }
+	[ "$GUARD_ONLY" = 1 ] && return 0
+	set -- $ifaces
+	while [ $# -ge 2 ]; do
+		name=$1 cidr=$2
+		shift 2
+		[ -r "/sys/class/net/$name/flags" ] || { reason="interface $name is absent"; return 1; }
+		[ $(($(cat "/sys/class/net/$name/flags") & 1)) -eq 1 ] || { reason="interface $name is down"; return 1; }
+		ip -4 -o addr show dev "$name" | awk -v want="$cidr" '{ for (i = 1; i < NF; i++) if ($i == "inet" && $(i + 1) == want) found = 1 } END { exit !found }' ||
+			{ reason="interface $name lacks $cidr"; return 1; }
+	done
+	return 0
+}
+
+i=0
+until ready; do
+	i=$((i + 1))
+	[ "$i" -lt "$TIMEOUT" ] || fail "$reason (after ${TIMEOUT}s)"
+	sleep 1
+done

@@ -618,29 +618,33 @@ func TestExecIntegration(t *testing.T) {
 		cp.quiet(t, 100*time.Millisecond)
 	})
 
-	t.Run("failed send on link down", func(t *testing.T) {
-		time.Sleep(2200 * time.Millisecond) // device A cooldown from its last send
-		if out, err := exec.Command("ip", "link", "set", "device0", "down").CombinedOutput(); err != nil {
-			t.Fatal(err, string(out))
-		}
-		cp.inject(t, wakeHost, clientBC, standard(t, macA))
-		time.Sleep(time.Second)
-		if out, err := exec.Command("ip", "link", "set", "device0", "up").CombinedOutput(); err != nil {
-			t.Fatal(err, string(out))
-		}
-		time.Sleep(200 * time.Millisecond)
-		if strings.Contains(p.logs.String(), "relay stopped") {
-			t.Fatalf("relay stopped on a failed send:\n%s", p.logs.String())
-		}
-	})
-
-	code, took := p.stop(t, syscall.SIGTERM)
-	c := orderly(t, p, code, took)
-	t.Logf("shutdown %v counters %+v", took, c)
+	// Last: a real failed send on a down link (F2). The failed outcome is
+	// attested and counted first; then the immediate topology check stops the
+	// relay with exit code 1 instead of leaving it running degraded.
+	time.Sleep(2200 * time.Millisecond) // device A cooldown from its last send
+	if out, err := exec.Command("ip", "link", "set", "device0", "down").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	t.Cleanup(func() { exec.Command("ip", "link", "set", "device0", "up").Run() })
+	down := time.Now()
+	cp.inject(t, wakeHost, clientBC, standard(t, macA))
+	code, took := p.exit(t, down)
+	logs := p.logs.String()
+	c := parseCounters(t, logs)
+	t.Logf("exit %d %v after link down; counters %+v", code, took, c)
+	if code != exitFailure || !strings.Contains(logs, "interface topology changed") || took > 3*time.Second {
+		t.Fatalf("link down: exit %d after %v:\n%s", code, took, logs)
+	}
 	if c.rejected == 0 || c.denied == 0 || c.accepted == 0 || c.failed == 0 || c.indeterminate != 0 {
 		t.Fatalf("counters %+v", c)
 	}
-	t.Log(p.logs.String())
+	if udpBound(t, query.Port()) || udpBound(t, 1900) || udpBound(t, clientBC.Port()) {
+		t.Fatal("sockets not released")
+	}
+	private(t, logs)
+	if out, err := exec.Command("ip", "link", "set", "device0", "up").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
 }
 
 // ---- §2 lifecycle ----
@@ -785,36 +789,37 @@ func TestExecNonlocalBind(t *testing.T) {
 	t.Logf("exit %d after %v", code, took)
 }
 
-// TestExecRuntimeInterfaceRemoval deletes the device veth pair under a running
-// relay. It is destructive for the namespace and runs last, on its own.
+// TestExecRuntimeInterfaceRemoval deletes the device veth pair under a running,
+// idle relay (F2). The periodic topology check must stop it by itself with
+// exit code 1 within a bounded time, releasing every socket. It is
+// destructive for the namespace and runs last, on its own.
 func TestExecRuntimeInterfaceRemoval(t *testing.T) {
 	bin := execEnv(t)
 	if os.Getenv("CERBIX_RELAY_DESTRUCTIVE") != "1" {
 		t.Skip("set CERBIX_RELAY_DESTRUCTIVE=1; deletes device0")
 	}
 	cfg := writeConfig(t)
-	cp := openPeer(t, "client0p", "client0")
 	p := launch(t, bin, nil, "--config", cfg)
 	p.ready(t)
+	removed := time.Now()
 	if out, err := exec.Command("ip", "link", "del", "device0").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	time.Sleep(300 * time.Millisecond)
-	cp.inject(t, h50, group, searchWire(root))
-	cp.inject(t, wakeHost, clientBC, standard(t, macA))
-	select {
-	case <-p.done:
-		t.Logf("relay exited by itself with %d:\n%s", p.cmd.ProcessState.ExitCode(), p.logs.String())
-		return
-	case <-time.After(2 * time.Second):
-	}
-	code, took := p.stop(t, syscall.SIGTERM)
+	code, took := p.exit(t, removed)
 	out := p.logs.String()
-	t.Logf("relay kept running after interface removal; SIGTERM exit %d after %v:\n%s", code, took, out)
-	if code != exitOK && code != exitFailure {
-		t.Fatalf("unexpected exit %d", code)
+	if code != exitFailure || !strings.Contains(out, "interface topology changed") || took > 3*time.Second {
+		t.Fatalf("exit %d after %v:\n%s", code, took, out)
+	}
+	if udpBound(t, query.Port()) || udpBound(t, 1900) || udpBound(t, clientBC.Port()) {
+		t.Fatal("sockets not released after topology exit")
 	}
 	private(t, out)
+	t.Logf("relay exited %d %v after interface removal", code, took)
+	// A restart cannot resume on the invalid topology.
+	r := launch(t, bin, nil, "--config", cfg)
+	if code, _ := r.exit(t, time.Now()); code != exitFailure || strings.Contains(r.logs.String(), "relay started") {
+		t.Fatalf("restart on invalid topology: exit %d\n%s", code, r.logs.String())
+	}
 }
 
 // ---- §3 non-root ----

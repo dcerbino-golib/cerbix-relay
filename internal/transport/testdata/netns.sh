@@ -2,7 +2,8 @@
 # Runs the transport Linux tests inside a DISPOSABLE network namespace (for
 # example: docker run --rm --cap-add NET_ADMIN --cap-add NET_RAW ...). It creates
 # synthetic veth pairs with documentation addresses only. Never run it on a
-# host or production namespace: it creates interfaces and takes one down.
+# host or production namespace: it creates, removes, readdresses and takes
+# down synthetic interfaces.
 # Usage: netns.sh /path/to/transport.test
 set -eu
 test_bin=$1
@@ -22,5 +23,7 @@ sleep 1
 export CERBIX_TRANSPORT_NETTEST=1
 "$test_bin" -test.v -test.count=1
 su -s /bin/sh nobody -c "CERBIX_TRANSPORT_NETTEST=1 $test_bin -test.v -test.count=1 -test.run TestLinuxNamespaceUnprivileged"
-ip link set device0 down
+# Mutating steps, each alone and in this order: topology changes (F2), then
+# the link-down attempted failure (the test takes device0 down itself).
+CERBIX_TRANSPORT_TOPOLOGY=1 "$test_bin" -test.v -test.count=1 -test.run 'TestLinuxNamespaceTopologyChange'
 CERBIX_TRANSPORT_LINKDOWN=1 "$test_bin" -test.v -test.count=1 -test.run 'TestLinuxNamespaceZAttemptedFailure'

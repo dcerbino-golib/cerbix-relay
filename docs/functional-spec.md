@@ -2,7 +2,7 @@
 
 Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
 policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
-the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (accepted, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md). M3 is complete and accepted; M4 (security and deployment) is in progress, with the M4.1 service identity, capabilities and example systemd unit described in [deployment](deployment.md). Operational integration and device validation below remain
+the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (accepted, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md). M3 is complete and accepted; M4 (security and deployment) is in progress, with the M4.1 service identity, capabilities and example systemd unit and the M4.2 firewall guard, interface lifecycle, runtime topology checks (F2) and kernel drop counters (F3) described in [deployment](deployment.md) and the M4.2 section below. Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map
@@ -441,7 +441,10 @@ or rewriting unrelated rules. They must survive relay stop/crash and be active
 before dedicated interfaces become exposed. Ordering the relay alone is not a
 proof of fail-closed startup. The M4.1 rootless model (`cerbix-relay` user,
 `CAP_NET_BIND_SERVICE` only, [deployment](deployment.md)) is verified in a
-disposable container and still needs verification on the target kernel.
+disposable container and still needs verification on the target kernel. M4.2
+provides the external guard and the guard → interfaces → relay activation order
+(container-verified, see the M4.2 section); reboot, target and migration
+verification remain.
 
 The host's ordinary routing, DNS, Internet access, SSH, container networking,
 media/web/file services, and Tailscale subnet/exit-node behavior must remain
@@ -640,3 +643,28 @@ the mixed-protocol `ssdp_queue` compatibility change. Configuration effects are 
   allowances), rate buckets +1 global and +1 per device (+1560 B at D=64). Wake-level
   cumulative resident 40211536 B; with the registry 40240336 B, runtime scratch
   5074944 B, total 45315280 B within 54083584 B. Global allowances are unchanged.
+
+## M4.2 firewall guard, interface lifecycle and UDP observability
+
+- **Guard.** `cerbix-relay --print-nftables` derives a dedicated
+  `table inet cerbix_relay` from the validated configuration: exact relay
+  endpoints on input, no forwarding, and only the relay identity's exact
+  endpoints on output of the two protected interfaces; everything else on them
+  is dropped. The daemon still never loads or reads nftables; a separate unit
+  loads the file atomically and has no stop action.
+- **Activation order.** Guard, then manually activated VLAN profiles, then the
+  relay, with `BindsTo=` and a read-only readiness check before each step
+  ([deployment](deployment.md#firewall-and-interface-lifecycle)).
+- **F2.** The owner loop checks the transport topology every second
+  (`TopologyInterval`) and right after an attempted send fails with an
+  interface errno. Missing, replaced or down interfaces, a changed address or
+  `ip_nonlocal_bind≠0` stop traffic and exit 1 after outcomes already observed
+  are recorded; there is no rebinding or fallback. Opening also requires the
+  interfaces to be administratively up. This 1-second ticker is the only
+  periodic wakeup besides the `Wake()` timer. Detection is bounded by the
+  interval, not instantaneous.
+- **F3.** Ingress sockets enable `SO_RXQ_OVFL`; the cumulative uint32 kernel drop
+  count is converted with modular differences into bounded per-role totals,
+  logged at powers of two and in the shutdown summary, separately from
+  malformed, denied, rate-limited and failed traffic. Drops show up only with a
+  later datagram on the same socket.

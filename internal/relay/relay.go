@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/config"
 	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
@@ -39,18 +41,25 @@ var (
 // it means the Coordinator contract was violated, which is treated as fatal.
 const maxDrain = 1 << 28
 
+// TopologyInterval bounds how long a change of the live interface topology
+// (F2) can go unnoticed while the relay is otherwise idle.
+const TopologyInterval = time.Second
+
 // source is one ingress socket. Receive's payload aliases the socket buffer
 // and stays valid only until the next Receive on the same source.
+// KernelDrops is the socket's observed kernel receive-queue drop total.
 type source interface {
 	Spec() transport.SocketSpec
 	Receive() (transport.Datagram, error)
+	KernelDrops() uint64
 }
 
-// link is the opened transport as used by the owner: Send and Close belong to
-// the owner goroutine only.
+// link is the opened transport as used by the owner: Send, Close and
+// CheckTopology belong to the owner goroutine only.
 type link interface {
 	Sources() []source
 	Send(service.Dispatch, func() service.Tick) transport.SendResult
+	CheckTopology() error
 	Close() error
 }
 
@@ -68,7 +77,8 @@ func (l transportLink) Sources() []source {
 func (l transportLink) Send(d service.Dispatch, now func() service.Tick) transport.SendResult {
 	return l.t.Send(d, now)
 }
-func (l transportLink) Close() error { return l.t.Close() }
+func (l transportLink) CheckTopology() error { return l.t.CheckTopology() }
+func (l transportLink) Close() error         { return l.t.Close() }
 
 func openTransport(cfg config.Config) (link, error) {
 	t, err := transport.Open(cfg)
@@ -85,6 +95,9 @@ type deps struct {
 	open  func(config.Config) (link, error)
 	// observe, if set, is called on the owner goroutine (tests only).
 	observe func(event, transport.SocketRole, service.Coordinator)
+	// watch, if set, delivers the periodic topology checks (F2); nil disables
+	// them (tests). Errno-triggered checks run regardless.
+	watch <-chan time.Time
 }
 
 // event is a test observation point on the owner goroutine.
@@ -104,7 +117,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if log == nil {
 		log = slog.Default()
 	}
-	return run(ctx, cfg, deps{log: log, clock: NewMonotonicClock(), open: openTransport})
+	tk := time.NewTicker(TopologyInterval)
+	defer tk.Stop()
+	return run(ctx, cfg, deps{log: log, clock: NewMonotonicClock(), open: openTransport, watch: tk.C})
 }
 
 func run(ctx context.Context, cfg config.Config, d deps) error {
@@ -161,6 +176,7 @@ type reader struct {
 	src     source
 	role    transport.SocketRole
 	release chan struct{} // cap 1: owner returns the borrowed buffer
+	drops   uint64        // last KernelDrops seen; reader goroutine only
 }
 
 type item struct {
@@ -176,6 +192,7 @@ type owner struct {
 	link     link
 	capacity policy.Cost
 	observe  func(event, transport.SocketRole, service.Coordinator)
+	watch    <-chan time.Time
 
 	readers []*reader
 	in      chan item  // unbuffered: at most one datagram in flight per reader
@@ -190,7 +207,7 @@ type owner struct {
 }
 
 func newOwner(cfg config.Config, coord service.Coordinator, lk link, d deps) *owner {
-	o := &owner{log: d.log, clock: d.clock, coord: coord, link: lk, observe: d.observe,
+	o := &owner{log: d.log, clock: d.clock, coord: coord, link: lk, observe: d.observe, watch: d.watch,
 		capacity: policy.Cost{Datagrams: 1, Messages: cfg.Limits.SSDPMessages, Bytes: cfg.Limits.SSDPDatagramBytes},
 		in:       make(chan item), stop: make(chan struct{})}
 	for _, s := range lk.Sources() {
@@ -216,6 +233,10 @@ func (o *owner) read(r *reader) {
 	defer o.wg.Done()
 	for {
 		d, err := r.src.Receive()
+		if n := r.src.KernelDrops(); n > r.drops {
+			o.stats.kernelDrops(o.log, r.role, n-r.drops)
+			r.drops = n
+		}
 		if err != nil {
 			var rej transport.Rejection
 			if errors.As(err, &rej) {
@@ -306,6 +327,10 @@ func (o *owner) loop(ctx context.Context) error {
 			return err
 		case <-fired:
 			o.note(evTimer, 0)
+		case <-o.watch:
+			if err := o.checkTopology(); err != nil {
+				return err
+			}
 		case it := <-o.in:
 			err := o.ingress(it)
 			o.note(evIngress, it.r.role)
@@ -316,6 +341,27 @@ func (o *owner) loop(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// checkTopology re-validates the live interface topology (F2). A change is
+// fatal: the loop stops, no further dispatch is attempted, and the process
+// exits non-zero so that the supervisor's readiness checks gate any restart.
+// It never rebinds, reroutes or selects another interface.
+func (o *owner) checkTopology() error {
+	if err := o.link.CheckTopology(); err != nil {
+		return fmt.Errorf("relay: %w", err)
+	}
+	return nil
+}
+
+// interfaceErrno reports send errors that typically mean the interface or
+// its address went away; they trigger an immediate topology check.
+func interfaceErrno(e syscall.Errno) bool {
+	switch e {
+	case syscall.ENODEV, syscall.ENXIO, syscall.ENETDOWN, syscall.EADDRNOTAVAIL, syscall.ENETUNREACH:
+		return true
+	}
+	return false
 }
 
 func (o *owner) note(e event, r transport.SocketRole) {
@@ -479,6 +525,11 @@ func (o *owner) dispatch(now service.Tick, c class, id service.SendIntent) error
 	}
 	if err != nil {
 		return fmt.Errorf("relay: %s facts: %w", c, err)
+	}
+	// The outcome above is already attested truthfully; only then may an
+	// interface-related errno end the loop early.
+	if res.Attempted && interfaceErrno(res.Errno) {
+		return o.checkTopology()
 	}
 	return nil
 }

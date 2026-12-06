@@ -19,3 +19,6 @@ func Open(cfg config.Config) (*Transport, error) {
 	}
 	return nil, ErrUnsupported
 }
+
+// CheckTopology is never reached on non-Linux platforms, where Open fails.
+func (t *Transport) CheckTopology() error { return ErrUnsupported }

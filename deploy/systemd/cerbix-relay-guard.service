@@ -1,0 +1,31 @@
+# Persistent external nftables guard for cerbix-relay (M4.2).
+#
+# Loads /etc/cerbix-relay/guard.nft, generated with
+#   cerbix-relay --print-nftables --config /etc/cerbix-relay/config.json
+# and reviewed by the administrator. Loading replaces only the table
+# inet cerbix_relay in one atomic transaction: no flush ruleset, no change to
+# other tables or to global policies. A rejected file (syntax, missing user,
+# kernel error) leaves the previously active table untouched.
+#
+# There is intentionally NO ExecStop: stopping this unit, or the relay
+# stopping or crashing, never removes the protection. The table is removed
+# only by an explicit administrative "nft delete table inet cerbix_relay",
+# after the protected interfaces are inactive (see docs/deployment.md).
+
+[Unit]
+Description=cerbix-relay persistent nftables guard
+Documentation=https://github.com/dcerbino-golib/cerbix-relay/blob/main/docs/deployment.md
+DefaultDependencies=no
+After=local-fs.target systemd-sysusers.service
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/cerbix-relay/guard.nft
+ExecReload=/usr/sbin/nft -f /etc/cerbix-relay/guard.nft
+
+[Install]
+WantedBy=sysinit.target

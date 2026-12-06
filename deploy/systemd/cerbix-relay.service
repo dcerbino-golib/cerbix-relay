@@ -1,10 +1,14 @@
-# Example systemd unit for cerbix-relay (M4.1).
+# systemd unit for cerbix-relay (M4.1 identity and sandbox, M4.2 dependencies).
 #
-# NOT PRODUCTION READY. This template deliberately has no [Install] section, so
-# it cannot be enabled to start at boot. The external fail-closed firewall guard
-# and the interface/VLAN readiness units belong to M4.2 and do not exist yet;
-# network-online.target alone does NOT prove that the firewall or the configured
-# VLAN interfaces are ready. See docs/deployment.md before using it.
+# Dependency contract (docs/deployment.md):
+#   cerbix-relay-guard.service       persistent nftables guard (no ExecStop)
+#   cerbix-relay-interfaces.service  protected VLANs, activated after the guard
+#   cerbix-relay.service             this unit
+# BindsTo= stops the relay whenever either unit stops or fails, and a manual
+# "systemctl start cerbix-relay" pulls both in, in order. The readiness check
+# (ExecStartPre=+) verifies the ACTUAL guard table, interfaces and host
+# preconditions; neither unit state nor network-online.target is trusted.
+# Stopping or restarting the relay never removes firewall rules.
 #
 # Expected layout (provisioned by the administrator, never by the service):
 #   /usr/local/bin/cerbix-relay           root:root          0755
@@ -13,12 +17,10 @@
 #   user and group cerbix-relay           deploy/systemd/cerbix-relay.sysusers
 
 [Unit]
-Description=cerbix-relay selective SSDP and Wake-on-LAN relay (example, not production ready)
+Description=cerbix-relay selective SSDP and Wake-on-LAN relay
 Documentation=https://github.com/dcerbino-golib/cerbix-relay/blob/main/docs/deployment.md
-Wants=network-online.target
-After=network-online.target
-# M4.2 must add ordering and requirement dependencies on the persistent
-# firewall guard and on the readiness of the configured interfaces here.
+BindsTo=cerbix-relay-guard.service cerbix-relay-interfaces.service
+After=cerbix-relay-guard.service cerbix-relay-interfaces.service
 # Bounded restarts: at most 5 starts in 5 minutes, then the unit stays failed.
 StartLimitIntervalSec=300
 StartLimitBurst=5
@@ -27,9 +29,12 @@ StartLimitBurst=5
 Type=exec
 User=cerbix-relay
 Group=cerbix-relay
+# "+": runs as root outside the sandbox, read-only (it lists the nft table).
+ExecStartPre=+/usr/local/libexec/cerbix-relay/cerbix-relay-ready
 ExecStartPre=/usr/local/bin/cerbix-relay --check-config --config /etc/cerbix-relay/config.json
 ExecStart=/usr/local/bin/cerbix-relay --config /etc/cerbix-relay/config.json
-# Exit 1: operational failure (missing interface/address, bind error, fault).
+# Exit 1: operational failure (missing interface/address, bind error, fault,
+# interface topology changed at runtime).
 # Exit 2: invalid arguments or configuration; restarting cannot fix it.
 Restart=on-failure
 RestartSec=5s
@@ -69,3 +74,6 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 RemoveIPC=yes
+
+[Install]
+WantedBy=multi-user.target

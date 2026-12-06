@@ -43,6 +43,9 @@ const (
 	solIP       = 0 // SOL_IP / IPPROTO_IP
 	ipPktinfo   = 8 // IP_PKTINFO
 	pktinfoSize = 12
+	solSocket   = 1  // SOL_SOCKET (generic value; Linux arm64/amd64/arm)
+	soRxqOvfl   = 40 // SO_RXQ_OVFL
+	ovflSize    = 4  // __u32 cumulative drop count of the socket
 )
 
 // Linux cmsghdr: size_t cmsg_len; int level; int type; aligned to sizeof(long).
@@ -56,15 +59,24 @@ type pktinfo struct {
 	dst     netip.Addr // ipi_addr: header destination
 }
 
-// parsePktinfo strictly decodes Linux control data. Exactly one IP_PKTINFO
-// with exact length is required; any other or duplicate message is malformed.
-func parsePktinfo(oob []byte, word int) (pktinfo, RejectReason) {
+// control is the decoded ancillary data of one received datagram.
+type control struct {
+	pktinfo
+	drops    uint32 // SO_RXQ_OVFL value, valid only if hasDrops
+	hasDrops bool
+}
+
+// parseControl strictly decodes Linux control data. Exactly one IP_PKTINFO
+// and at most one SO_RXQ_OVFL, each of exact length, are allowed; any other or
+// duplicate message is malformed. The kernel adds SO_RXQ_OVFL only when the
+// socket's cumulative drop count is nonzero.
+func parseControl(oob []byte, word int) (control, RejectReason) {
 	hdr := cmsgAlign(word+8, word)
-	var p pktinfo
+	var c control
 	found := false
 	for len(oob) > 0 {
 		if len(oob) < hdr {
-			return pktinfo{}, RejectMalformedControl
+			return control{}, RejectMalformedControl
 		}
 		var l uint64
 		if word == 8 {
@@ -75,16 +87,20 @@ func parsePktinfo(oob []byte, word int) (pktinfo, RejectReason) {
 		level := int32(binary.NativeEndian.Uint32(oob[word:]))
 		typ := int32(binary.NativeEndian.Uint32(oob[word+4:]))
 		if l < uint64(hdr) || l > uint64(len(oob)) {
-			return pktinfo{}, RejectMalformedControl
-		}
-		if level != solIP || typ != ipPktinfo || l != uint64(hdr+pktinfoSize) || found {
-			return pktinfo{}, RejectMalformedControl
+			return control{}, RejectMalformedControl
 		}
 		d := oob[hdr:l]
-		p.ifindex = int(int32(binary.NativeEndian.Uint32(d)))
-		p.local = netip.AddrFrom4([4]byte(d[4:8]))
-		p.dst = netip.AddrFrom4([4]byte(d[8:12]))
-		found = true
+		switch {
+		case level == solIP && typ == ipPktinfo && len(d) == pktinfoSize && !found:
+			c.ifindex = int(int32(binary.NativeEndian.Uint32(d)))
+			c.local = netip.AddrFrom4([4]byte(d[4:8]))
+			c.dst = netip.AddrFrom4([4]byte(d[8:12]))
+			found = true
+		case level == solSocket && typ == soRxqOvfl && len(d) == ovflSize && !c.hasDrops:
+			c.drops, c.hasDrops = binary.NativeEndian.Uint32(d), true
+		default:
+			return control{}, RejectMalformedControl
+		}
 		next := cmsgAlign(int(l), word)
 		if next >= len(oob) {
 			break
@@ -92,12 +108,37 @@ func parsePktinfo(oob []byte, word int) (pktinfo, RejectReason) {
 		oob = oob[next:]
 	}
 	if !found {
-		return pktinfo{}, RejectMissingPktinfo
+		return control{}, RejectMissingPktinfo
 	}
-	if p.ifindex <= 0 {
-		return pktinfo{}, RejectMalformedControl
+	if c.ifindex <= 0 {
+		return control{}, RejectMalformedControl
 	}
-	return p, 0
+	return c, 0
+}
+
+// parsePktinfo returns the validated IP_PKTINFO of oob (see parseControl).
+func parsePktinfo(oob []byte, word int) (pktinfo, RejectReason) {
+	c, bad := parseControl(oob, word)
+	return c.pktinfo, bad
+}
+
+// dropCounter converts the kernel's cumulative uint32 SO_RXQ_OVFL value into a
+// monotonic total. The kernel counter starts at zero when the socket is
+// created (before the option is enabled and before bind), so the first
+// observed value is entirely new. Differences use uint32 modular arithmetic,
+// so one wraparound between two observations is counted correctly; more than
+// 2^32 drops between two observed datagrams would be undercounted.
+type dropCounter struct {
+	last  uint32
+	total uint64
+}
+
+// observe records one cumulative value and returns the number of new drops.
+func (d *dropCounter) observe(v uint32) uint64 {
+	delta := uint64(v - d.last)
+	d.last = v
+	d.total += delta
+	return delta
 }
 
 // encodePktinfo builds one IP_PKTINFO control message for sendmsg: ifindex
@@ -120,9 +161,11 @@ func encodePktinfo(dst []byte, ifindex int, source netip.Addr, word int) []byte 
 	return b
 }
 
-// oobSpace is the receive/send control buffer: room for two pktinfo messages,
-// so an unexpected extra message is parsed and rejected rather than silently cut.
-var oobSpace = 2 * cmsgAlign(cmsgAlign(wordSize+8, wordSize)+pktinfoSize, wordSize)
+// oobSpace is the receive/send control buffer: room for two pktinfo messages
+// and one SO_RXQ_OVFL message, so an unexpected extra message is parsed and
+// rejected rather than silently cut (MSG_CTRUNC).
+var oobSpace = 2*cmsgAlign(cmsgAlign(wordSize+8, wordSize)+pktinfoSize, wordSize) +
+	cmsgAlign(cmsgAlign(wordSize+8, wordSize)+ovflSize, wordSize)
 
 // ingressFacts are the raw kernel results of one recvmsg call.
 type ingressFacts struct {

@@ -68,7 +68,7 @@ Accepted, FailedSend, Indeterminate and NotSent are passed through unchanged.
   2. Drain `Advance` at that fixed Tick until it is not Runnable. The drain is bounded by `maxDrain`; exceeding it is fatal.
   3. Dispatch work round-robin, one attempt per class per round: Search if `QueuedWork`, Response if `ResponseWork` (capacity: 1 datagram, `ssdp_messages`, `ssdp_datagram_bytes`), Wake if `WakeWork`. Repeat until a round makes no progress, draining again after each round.
   4. Arm the single timer at `Wake().Deadline`, or disarm it.
-- **Blocking.** The loop then blocks on cancellation, a reader error, the timer or one ingress datagram. There is no periodic polling; with no deadline it waits for real events.
+- **Blocking.** The loop then blocks on cancellation, a reader error, the timer, the topology ticker or one ingress datagram. Since M4.2 the only periodic wakeup is the 1-second topology check (`TopologyInterval`, F2). It, and an immediate check after an attempted send fails with ENODEV, ENXIO, ENETDOWN, EADDRNOTAVAIL or ENETUNREACH (after the outcome is recorded), stops the relay with `ErrTopologyChanged` on any interface change.
 - **Fairness.**
   - Scheduled Wake slots, expirations and cleanup run in every iteration from the current Tick, so ingress load cannot starve them.
   - Readers block FIFO on the unbuffered handoff channel. A ready (blocked) reader is served before any reader that blocks after it, so no ingress socket can starve another. The order is not strict alternation: a reader whose goroutine is not yet blocked can be passed. The test bounds the wait of a ready reader at 2 × readers handoffs.
@@ -85,7 +85,7 @@ Accepted, FailedSend, Indeterminate and NotSent are passed through unchanged.
 | Backlog | Stays in the kernel socket buffer, which drops overflow (explicit drop policy) |
 | Release channels | Capacity 1 per reader |
 | Error channel | Capacity equal to the number of readers |
-| Timers | One `time.Timer`, rearmed |
+| Timers | One `time.Timer`, rearmed, and one 1-second topology `time.Ticker` |
 | Dispatch | At most one live; the transport keeps one send scratch buffer |
 | Counters | Fixed arrays indexed by closed codes |
 
@@ -119,6 +119,7 @@ and the Coordinator copies whatever it keeps.
   - counter summaries.
 - Transport rejections, service denials and non-Accepted outcomes are logged only when their counter reaches a power of two. Sustained invalid traffic therefore yields O(log n) lines.
 - Wake sequence terminations (M3.4-F2) are counted once per sequence in seven fixed reasons (completed, deadline, output_budget, capacity, unknown_attempt, cancelled, fault), logged at powers of two (completed at Debug) and in one shutdown summary line. Ingress denials, sequence terminations and per-frame outcomes are separate counters.
+- Kernel receive-queue drops (M4.2, F3) are kept per ingress role in a fixed array, logged when a role's total reaches a new power of two and in one shutdown summary line, separately from rejections, denials and outcomes.
 - Logs contain closed codes, class and role names, errno numbers and counts. They never contain payloads, addresses, MACs, ST/NT values or other header values.
 
 ## Tests
@@ -129,8 +130,8 @@ and the Coordinator copies whatever it keeps.
 Remaining work for M4/M5:
 
 - privileges and capabilities on the target;
-- the firewall;
-- interface lifecycle (a recreated VLAN requires a restart);
-- the CLI and systemd;
+- the firewall on the target (the M4.2 guard is container-verified);
+- interface lifecycle on the target (since M4.2 a topology change exits 1 and systemd readiness gates the restart);
+- systemd on the target;
 - Raspberry Pi timing;
 - real device interoperability.

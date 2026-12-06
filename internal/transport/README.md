@@ -40,6 +40,7 @@ Socket options (all unprivileged):
 - `SO_REUSEADDR`: only on the two group:1900 sockets. Another process holding an
   exclusive 1900 bind makes `Open` fail closed.
 - `IP_PKTINFO`: on ingress sockets.
+- `SO_RXQ_OVFL`: on ingress sockets (M4.2, F3); no privilege needed.
 - `IP_MULTICAST_ALL=0`: on group sockets, so each socket receives only the
   group it joined on its own interface.
 - `IP_ADD_MEMBERSHIP`: `ip_mreqn` with the address and ifindex.
@@ -68,8 +69,8 @@ code; the datagram is consumed and the socket stays usable.
    `limits.ssdp_datagram_bytes` (at most 8192) for SSDP and 113 for WoL.
 3. Zero length: empty.
 4. Control data must hold exactly one `IP_PKTINFO` of exact length with a
-   positive ifindex. Anything missing, duplicated, unexpected or malformed is
-   rejected. The parser follows the Linux `cmsghdr` ABI for 32- and 64-bit words.
+   positive ifindex and at most one `SO_RXQ_OVFL` (4 bytes), in either order.
+   Anything missing, duplicated, unexpected or malformed is rejected. The parser follows the Linux `cmsghdr` ABI for 32- and 64-bit words.
 5. The kernel ifindex must equal the configured interface's index.
 6. The header destination (`ipi_addr`) must be the role's address: the group,
    `device.address` or `client.broadcast`. The destination port is the bound port.
@@ -145,7 +146,21 @@ reference to the payload.
 on at most one reader per socket. An interface whose index changes after `Open`
 (for example a VLAN that is recreated) is rejected on ingress
 (`RejectInterface`) and fails on egress (`FailedSend`). Recovering requires a
-restart; interface lifecycle is M4.
+restart.
+
+Since M4.2:
+
+- `Open` also requires each interface to be administratively up (`IFF_UP`;
+  carrier is not required).
+- `CheckTopology` re-resolves every interface. It reports a missing, replaced
+  (different index) or down interface, a changed address or
+  `ip_nonlocal_bind≠0` as an error wrapping `ErrTopologyChanged`. It belongs to
+  the owner, like `Send`.
+- **Kernel drops (F3).** When the kernel attaches `SO_RXQ_OVFL` to a received
+  datagram with intact control data (even one rejected afterwards), the socket
+  folds the cumulative uint32 into a uint64 total using modular differences.
+  `KernelDrops` reads that total and is safe to call from any goroutine.
+  Truncated or malformed control data is never used for the count.
 
 ## Tests and remaining work
 

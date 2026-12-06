@@ -5,9 +5,11 @@ package transport
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -412,16 +414,155 @@ func TestLinuxNamespaceEgress(t *testing.T) {
 	}
 }
 
-// Runs last: takes the device link down to observe a real attempted failure.
-func TestLinuxNamespaceZAttemptedFailure(t *testing.T) {
+func ipCmd(t *testing.T, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+		t.Fatal(args, err, string(out))
+	}
+}
+
+var clientBroadcast = netip.MustParseAddr("192.0.2.255")
+
+// udpDrops returns the kernel drop column of /proc/net/udp for the socket
+// bound to local port (host-wide diagnostic, used here only to cross-check).
+func udpDrops(t *testing.T, port uint16) (uint64, bool) {
+	t.Helper()
+	b, err := os.ReadFile("/proc/net/udp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(b), "\n")[1:] {
+		f := strings.Fields(l)
+		if len(f) < 13 || !strings.HasSuffix(f[1], fmt.Sprintf(":%04X", port)) {
+			continue
+		}
+		n, err := strconv.ParseUint(f[len(f)-1], 10, 64)
+		return n, err == nil
+	}
+	return 0, false
+}
+
+// TestLinuxNamespaceKernelDrops (F3): overflow a real receive queue, then show
+// that SO_RXQ_OVFL reports the drops on the next received datagram and that
+// the count matches the kernel's per-socket drop counter.
+func TestLinuxNamespaceKernelDrops(t *testing.T) {
 	netns(t)
+	cp := openPeer(t, "client0p", "client0")
 	tr, err := Open(exampleConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tr.Close()
+	wake := socketByRole(t, tr, ClientWake)
+	src := netip.MustParseAddrPort("192.0.2.50:40000")
+	dst := netip.AddrPortFrom(clientBroadcast, 9)
+	payload := make([]byte, 102)
+	for i := 0; i < 4000; i++ {
+		cp.inject(t, broadcastMAC, src, dst, payload)
+	}
+	received := 0
+	for {
+		if _, err := receive(t, wake, 200*time.Millisecond); errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+		received++
+	}
+	cp.inject(t, broadcastMAC, src, dst, payload) // carries the cumulative count
+	if _, err := receive(t, wake, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	got := wake.KernelDrops()
+	kernel, ok := udpDrops(t, 9)
+	t.Logf("received=%d SO_RXQ_OVFL total=%d /proc/net/udp drops=%d (%v)", received, got, kernel, ok)
+	if got == 0 || uint64(received)+got < 4000 {
+		t.Fatal("drops not observed", received, got)
+	}
+	if ok && kernel != got {
+		t.Fatal("mismatch with kernel socket counter", kernel, got)
+	}
+	if other := socketByRole(t, tr, ClientSSDP).KernelDrops(); other != 0 {
+		t.Fatal("drops attributed to another socket", other)
+	}
+}
+
+// TestLinuxNamespaceTopologyChange (F2) mutates the namespace; netns.sh runs
+// it alone after the other tests. Removal, readdressing, link down and
+// replacement with the same name are reported; restoration is accepted again.
+func TestLinuxNamespaceTopologyChange(t *testing.T) {
+	netns(t)
+	if os.Getenv("CERBIX_TRANSPORT_TOPOLOGY") != "1" {
+		t.Skip("topology step is performed by testdata/netns.sh")
+	}
+	tr, err := Open(exampleConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	ok := func(step string) {
+		t.Helper()
+		if err := tr.CheckTopology(); err != nil {
+			t.Fatal(step, err)
+		}
+	}
+	changed := func(step string) {
+		t.Helper()
+		err := tr.CheckTopology()
+		if !errors.Is(err, ErrTopologyChanged) {
+			t.Fatal(step, err)
+		}
+		t.Logf("%s: %v", step, err)
+	}
+	ok("initial")
+	ipCmd(t, "addr", "del", "198.51.100.2/24", "dev", "device0")
+	changed("address removed")
+	ipCmd(t, "addr", "add", "198.51.100.3/24", "broadcast", "198.51.100.255", "dev", "device0")
+	changed("address changed")
+	ipCmd(t, "addr", "del", "198.51.100.3/24", "dev", "device0")
+	ipCmd(t, "addr", "add", "198.51.100.2/24", "broadcast", "198.51.100.255", "dev", "device0")
+	ok("address restored")
+	ipCmd(t, "link", "set", "client0", "down")
+	changed("link down")
+	ipCmd(t, "link", "set", "client0", "up")
+	ok("link up")
+	ipCmd(t, "link", "del", "device0")
+	changed("interface removed")
+	ipCmd(t, "link", "add", "device0", "type", "veth", "peer", "name", "device0p")
+	if _, err := os.Stat("/sys/class/net/device0p"); err != nil {
+		ipCmd(t, "link", "set", "veth0", "name", "device0p") // BusyBox ip names the peer veth0
+	}
+	ipCmd(t, "addr", "add", "198.51.100.2/24", "broadcast", "198.51.100.255", "dev", "device0")
+	ipCmd(t, "link", "set", "device0", "up")
+	ipCmd(t, "link", "set", "device0p", "up")
+	changed("interface replaced")
+	// The process exits on a change; a new start succeeds only on a valid topology.
+	tr.Close()
+	if err := tr.CheckTopology(); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+	tr2, err := Open(exampleConfig(t))
+	if err != nil {
+		t.Fatal("restart on the restored topology", err)
+	}
+	tr2.Close()
+}
+
+// Runs last: takes the device link down to observe a real attempted failure.
+func TestLinuxNamespaceZAttemptedFailure(t *testing.T) {
+	netns(t)
 	if os.Getenv("CERBIX_TRANSPORT_LINKDOWN") != "1" {
 		t.Skip("link-down step is performed by testdata/netns.sh")
+	}
+	tr, err := Open(exampleConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	ipCmd(t, "link", "set", "device0", "down")
+	if err := tr.CheckTopology(); !errors.Is(err, ErrTopologyChanged) {
+		t.Fatal("link down not detected", err)
+	}
+	if _, err := Open(exampleConfig(t)); err == nil {
+		t.Fatal("opened on a down interface")
 	}
 	r := tr.send(string(make([]byte, 102)), wakeEP(), 100, clock(1))
 	if !r.Attempted || r.Kind == service.Accepted || r.Kind == service.NotSent || r.Errno == 0 || r.Outcome().Kind == service.NotSent {

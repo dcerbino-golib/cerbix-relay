@@ -18,6 +18,7 @@ import (
 	"syscall"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/config"
+	"github.com/dcerbino-golib/cerbix-relay/internal/nftguard"
 	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
 	"github.com/dcerbino-golib/cerbix-relay/internal/preflight"
 	"github.com/dcerbino-golib/cerbix-relay/internal/relay"
@@ -52,6 +53,9 @@ func main() {
 const usage = `Usage:
   cerbix-relay --config FILE                 run the relay until SIGINT/SIGTERM
   cerbix-relay --check-config --config FILE  validate FILE statically and exit
+  cerbix-relay --print-nftables --config FILE
+                                             print the external nftables guard
+                                             derived from FILE and exit
   cerbix-relay --version                     print version information
   cerbix-relay --help                        print this help
 
@@ -67,6 +71,7 @@ func cli(ctx context.Context, args []string, e env) int {
 	fl.SetOutput(io.Discard) // diagnostics below never echo argument values
 	path := fl.String("config", "", "configuration file")
 	check := fl.Bool("check-config", false, "validate the configuration and exit")
+	printNft := fl.Bool("print-nftables", false, "print the nftables guard for the configuration and exit")
 	version := fl.Bool("version", false, "print version information")
 	err := fl.Parse(args)
 	switch {
@@ -81,11 +86,14 @@ func cli(ctx context.Context, args []string, e env) int {
 	set := map[string]bool{}
 	fl.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if *version {
-		if set["config"] || set["check-config"] {
+		if set["config"] || set["check-config"] || set["print-nftables"] {
 			return usageError(e, "--version cannot be combined with other options")
 		}
 		fmt.Fprintln(e.stdout, versionString())
 		return exitOK
+	}
+	if *check && *printNft {
+		return usageError(e, "--check-config cannot be combined with --print-nftables")
 	}
 	if *path == "" {
 		return usageError(e, "--config FILE is required")
@@ -99,6 +107,19 @@ func cli(ctx context.Context, args []string, e env) int {
 	if err != nil {
 		fmt.Fprintln(e.stderr, "cerbix-relay: configuration rejected:", err)
 		return exitUsage
+	}
+	if *printNft {
+		rules, err := nftguard.Ruleset(cfg)
+		if errors.Is(err, transport.ErrConfig) {
+			fmt.Fprintln(e.stderr, "cerbix-relay: configuration is inert: no guard to generate")
+			return exitUsage
+		}
+		if err != nil {
+			fmt.Fprintln(e.stderr, "cerbix-relay: configuration rejected:", safe(err))
+			return exitUsage
+		}
+		fmt.Fprint(e.stdout, rules)
+		return exitOK
 	}
 	if *check {
 		state := "active"

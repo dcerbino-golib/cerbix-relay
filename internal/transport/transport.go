@@ -108,6 +108,10 @@ func capabilities(c config.Config) Capabilities {
 	return k
 }
 
+// ErrTopologyChanged reports that the live host no longer matches the
+// topology validated at Open (interface removed, replaced, down or readdressed).
+var ErrTopologyChanged = errors.New("transport: interface topology changed")
+
 // ErrConfig reports an invalid or inert configuration for transport topology.
 var ErrConfig = errors.New("transport: configuration does not define a transport topology")
 

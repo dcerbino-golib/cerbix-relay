@@ -1,0 +1,23 @@
+# Example NetworkManager keyfile for the client-side protected VLAN (M4.2).
+# Synthetic values: parent eth0, VLAN 10, documentation address 192.0.2.2/24.
+# Install as /etc/NetworkManager/system-connections/cerbix-client.nmconnection,
+# owner root, mode 0600. autoconnect=false: activated only by
+# cerbix-relay-interfaces.service after the guard is verified.
+[connection]
+id=cerbix-client
+type=vlan
+interface-name=client0
+autoconnect=false
+
+[vlan]
+parent=eth0
+id=10
+
+[ipv4]
+method=manual
+address1=192.0.2.2/24
+never-default=true
+ignore-auto-dns=true
+
+[ipv6]
+method=disabled

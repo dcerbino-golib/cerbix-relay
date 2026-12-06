@@ -55,16 +55,54 @@ func checkNonlocalBind(path string) error {
 	return nil
 }
 
+// CheckTopology re-validates, against the live kernel state, every condition
+// that Open required of the host: ip_nonlocal_bind=0 and, for each socket,
+// an interface with the configured name, the same index as at Open (not a
+// replacement), administratively up, with the required flags and the exact
+// configured address/prefix. It reads only (rtnetlink and /proc) and changes
+// nothing; it never rebinds or selects another interface. A nil result is a
+// snapshot: the state can change immediately afterwards, and there is no
+// atomicity with a later sendmsg. It is safe to call concurrently with
+// Receive and Send.
+func (t *Transport) CheckTopology() error {
+	if t == nil || t.closed {
+		return ErrClosed
+	}
+	if err := checkNonlocalBind(nonlocalBindPath); err != nil {
+		return err
+	}
+	checked := map[string]bool{}
+	for _, k := range t.sockets {
+		key := k.spec.Interface.Name + "/" + k.spec.Role.String()
+		if checked[key] {
+			continue
+		}
+		checked[key] = true
+		index, err := resolveInterface(k.spec)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrTopologyChanged, err)
+		}
+		if index != k.ifindex {
+			return fmt.Errorf("%w: %s: interface %s replaced", ErrTopologyChanged, k.spec.Role, k.spec.Interface.Name)
+		}
+	}
+	return nil
+}
+
 func stepErr(r SocketRole, step string, err error) error {
 	return fmt.Errorf("transport: %s: %s: %w", r, step, err)
 }
 
 // resolveInterface returns the index of the configured interface after
-// verifying it carries the configured address/prefix and required flags.
+// verifying it is administratively up and carries the configured
+// address/prefix and required flags. Carrier (IFF_RUNNING) is not required.
 func resolveInterface(s SocketSpec) (int, error) {
 	ifi, err := net.InterfaceByName(s.Interface.Name)
 	if err != nil {
 		return 0, stepErr(s.Role, "interface", err)
+	}
+	if ifi.Flags&net.FlagUp == 0 {
+		return 0, stepErr(s.Role, "interface down", syscall.ENETDOWN)
 	}
 	if s.Group.IsValid() && ifi.Flags&net.FlagMulticast == 0 || (s.Role == ClientWake || s.Broadcast) && ifi.Flags&net.FlagBroadcast == 0 {
 		return 0, stepErr(s.Role, "interface flags", syscall.EINVAL)
@@ -145,6 +183,10 @@ func configure(fd int, s SocketSpec, index int) error {
 	}
 	if s.Ingress != 0 {
 		if err := set(syscall.IPPROTO_IP, syscall.IP_PKTINFO, 1, "IP_PKTINFO"); err != nil {
+			return err
+		}
+		// Kernel receive-queue drop count as ancillary data (F3); unprivileged.
+		if err := set(syscall.SOL_SOCKET, syscall.SO_RXQ_OVFL, 1, "SO_RXQ_OVFL"); err != nil {
 			return err
 		}
 	} else if err := set(syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1, "SO_RCVBUF"); err != nil {

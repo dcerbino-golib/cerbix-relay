@@ -41,10 +41,15 @@ const (
 	preAttempts = 5  // transport.PreAttempt 1..4
 )
 
+// socketRoles indexes transport.SocketRole 1..5 (0 unused).
+const socketRoles = 6
+
 // stats holds fixed-size counters. Reader goroutines touch only the atomic
-// rejection table; every other field belongs to the owner goroutine.
+// rejection and kernel-drop tables; every other field belongs to the owner
+// goroutine.
 type stats struct {
 	rejects  [rejectCodes]atomic.Uint64
+	drops    [socketRoles]atomic.Uint64 // kernel receive-queue drops per socket role
 	ingress  [roles]uint64
 	denied   [roles][serviceCode]uint64
 	outcome  [classes][outcomes]uint64
@@ -95,6 +100,21 @@ func (s *stats) reject(log *slog.Logger, role transport.SocketRole, r transport.
 	}
 	if n := s.rejects[i].Add(1); logged(n) {
 		log.Warn("transport rejected ingress", "socket", role.String(), "reason", transport.Rejection{Reason: r}.Error(), "count", n)
+	}
+}
+
+// kernelDrops adds n newly observed kernel receive-queue drops (SO_RXQ_OVFL)
+// for one socket role. They are counted apart from transport rejections,
+// policy and rate denials and send failures, and logged only when the role's
+// total crosses a power of two.
+func (s *stats) kernelDrops(log *slog.Logger, role transport.SocketRole, n uint64) {
+	i := int(role)
+	if i <= 0 || i >= socketRoles || n == 0 {
+		return
+	}
+	total := s.drops[i].Add(n)
+	if bits.Len64(total) != bits.Len64(total-n) {
+		log.Warn("kernel receive queue drops", "socket", role.String(), "count", total)
 	}
 }
 
@@ -173,6 +193,12 @@ func (s *stats) summary(log *slog.Logger) {
 	}
 	log.Info("relay counters", "ingress", ingress, "rejected", rejected, "denied", denied,
 		"accepted", accepted, "failed", failed, "indeterminate", unknown, "not_sent", notSent)
+	var drops [socketRoles]uint64
+	for i := range s.drops {
+		drops[i] = s.drops[i].Load()
+	}
+	log.Info("kernel receive queue drops", "client_ssdp", drops[transport.ClientSSDP], "device_ssdp", drops[transport.DeviceSSDP],
+		"device_query", drops[transport.DeviceQuery], "client_wake", drops[transport.ClientWake])
 	w := s.wakeEnds
 	log.Info("wake sequence terminations", "completed", w[0], "deadline", w[1], "output_budget", w[2],
 		"capacity", w[3], "unknown_attempt", w[4], "cancelled", w[5], "fault", w[6])

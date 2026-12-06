@@ -77,7 +77,9 @@ no performance threshold or Raspberry Pi throughput guarantee is established.
 `transport_linux_test.go` run on Linux. Namespace tests also require
 `CERBIX_TRANSPORT_NETTEST=1` and must run only in a disposable network namespace
 prepared by `internal/transport/testdata/netns.sh`, which creates veth pairs with
-documentation addresses and takes one link down. One way to run them, after
+documentation addresses. It then runs the destructive topology test
+(`CERBIX_TRANSPORT_TOPOLOGY=1`) and the link-down test
+(`CERBIX_TRANSPORT_LINKDOWN=1`) as separate steps. One way to run them, after
 cross-compiling the test binary to the host's Linux architecture with
 `go test -c` and `GOOS=linux CGO_ENABLED=0`:
 
@@ -160,7 +162,7 @@ docker run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW \
   - socket release with three consecutive restarts.
 
   `TestExecNonlocalBind` (`--sysctl net.ipv4.ip_nonlocal_bind=1`) checks the fail-closed startup refusal.
-- **Interface removal.** `TestExecRuntimeInterfaceRemoval` (destructive, run alone) shows that deleting the device interface does not stop the relay: sends fail with ENETUNREACH, and SIGTERM still exits 0. Interface lifecycle handling is an M4 obligation.
+- **Interface removal.** `TestExecRuntimeInterfaceRemoval` (destructive, `CERBIX_RELAY_DESTRUCTIVE=1`, run alone). In M3.4 the relay kept running after the device interface was deleted. Since M4.2 (F2) it must exit 1 within 3 s, and a restart must fail while the interface is missing. The link-down subtest of `TestExecIntegration` likewise expects exit 1 with "interface topology changed" after the failed send is recorded.
 - **Privileges** (`TestExecPrivileges`). The harness is root with NET_ADMIN/NET_RAW. The relay runs as uid 65534, with no capabilities or with only an ambient `CAP_NET_BIND_SERVICE`, and `/proc/<pid>/status` is checked. Results in the container:
   - check-config and SSDP-only operation work with no capabilities;
   - full operation works with `ip_unprivileged_port_start=0`;
@@ -216,7 +218,7 @@ Results at `pending_total` 1024, mean of three runs where repeated, before → a
 Remaining measured limits:
 - CPU still grows with the event rate, because each dirty event still costs up to two passes.
 - At about 40 Search/s, about 4% fewer Searches were relayed (187 vs 195). Client Responses were unchanged.
-- The kernel drops most of the 12,000-datagram burst in both versions (F3, M4).
+- The kernel drops most of the 12,000-datagram burst in both versions (F3; counted since M4.2).
 
 ## systemd unit (M4.1)
 
@@ -230,6 +232,49 @@ namespaces using documentation addresses. Results and the exact layout are in
 configuration, missing address, stop and bounded restarts behave as documented.
 This is not target-kernel evidence: running the unit on the Raspberry Pi remains
 an obligation.
+
+## Firewall guard, interface lifecycle and UDP observability (M4.2)
+
+Deterministic tests, run on macOS with Go 1.27.4 and Go 1.26.0 (`go build`,
+`go vet`, `go test ./...`; `-race` for `internal/transport`, `internal/relay`,
+`internal/nftguard` and `cmd/cerbix-relay`) and vetted for linux/arm64:
+
+- `internal/nftguard`: golden file `deploy/nftables/cerbix-relay.nft`, shape
+  (no flush, no other `delete`, no drop policy), rules following the topology,
+  digest and rejections; `cmd/cerbix-relay` `TestPrintNftables` (flags, exit
+  codes, no output on rejection).
+- `internal/transport`: `TestParseControlRxqOvfl` (order, duplicates, lengths,
+  levels), `TestDropCounterWraparound` (uint32 wrap) and `TestReceiveKernelDrops`
+  (counted on rejected datagrams with intact control data, never on truncated or
+  malformed control data).
+- `internal/relay` (`lifecycle_test.go`): periodic topology check through an
+  injected ticker channel, the errno-triggered check after the outcome is
+  recorded, per-role drop aggregation and its bounds.
+
+Linux ARM64 kernel tests in disposable Alpine network namespaces, with both
+toolchains, using the harnesses described above:
+
+- `TestLinuxNamespaceKernelDrops`: a burst of 4,000 datagrams to a socket that is
+  not read; the `SO_RXQ_OVFL` total equalled the `/proc/net/udp` drop count
+  (3,763 dropped, 237 received in one run).
+- `TestLinuxNamespaceTopologyChange`: address removal, address change, link
+  down, interface removal and replacement are each reported by `CheckTopology`;
+  the restored state passes. `TestLinuxNamespaceZAttemptedFailure` downs the
+  link after opening and checks `CheckTopology` and a refused `Open`.
+- Relay end-to-end, `TestExec(Integration|Lifecycle|Privileges)`, the removal test
+  (exit 1 about 1.0 s after removal) and the smoke script pass.
+
+systemd, nftables and NetworkManager tests ran in a disposable Debian trixie
+ARM64 container (privileged, `--network none`, systemd 257, nftables 1.1.3,
+NetworkManager 1.52.1 managing synthetic VLANs on a veth parent, udev inactive),
+with peer namespaces and documentation addresses. They covered guard load,
+atomic reload and rejected reloads, unrelated tables, dependency failures,
+ordering, enforcement, stop/crash/restart persistence, readiness gating,
+partial activation, runtime removal/replacement/address loss and a kernel drop
+flood through the real unit. Results:
+[deployment](deployment.md#verification-status-m42). Not covered: reboot,
+udev-driven boot ordering, the Raspberry Pi and a non-privileged environment.
+No M3 load or fuzz campaign was repeated.
 
 ## Future verification
 
