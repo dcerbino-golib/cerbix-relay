@@ -843,7 +843,7 @@ claimed as measured implementations. Coordinator.Resources separates this regist
 capacity/allocation, occupancy, Notify credits and combined work usage.
 
 The prior40209960 B resident envelope plus28800 B gives40238760 B. Runtime scratch
-is5070848+4096=5074944 B, total45313704 B within54083584 B. The4096 B wrapper
+is5070848+4096=5074944 B, total45313704 B within54083584 B (M2.6 figures; see M3.4-F2 below). The4096 B wrapper
 allowance is separate from the existing component allowances; global scratch
 remains8388608 B. Runtime composition delegates to the existing allocation sites.
 Claim creates the one external immutable payload copy (string) and48 B descriptor
@@ -887,3 +887,45 @@ the existing flag, grants no authority, advances no Tick and cannot clear a
 fault. Before it existed, a runtime could infer a fault only from ambiguous
 `Lifecycle` errors. The runtime (`internal/relay`) uses it to stop operational
 traffic, reconcile and exit non-zero. No other service contract changed.
+
+## M3.4-F2: cleanup fixed point and Wake isolation
+
+Proposed in [ADR-0010](../../docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md);
+pending owner acceptance.
+
+**Epoch.** `pending.epoch` is bumped by every public operation (`begin`), by
+`dirty()`, by every mutating cleanup primitive (state, credit, free, unlink,
+promotion, `nextDeadline` change) and by Notify/Wake state changes. `Advance`
+uses `observe()`, which does not bump. The legacy ring is dormant after P+P+E
+consecutive non-mutating primitives with an unchanged epoch (`legacyMark`,
+`legacyCalm`); the Response domain after a full pass from (phase 0, cursor 0)
+to the end of phase 4 with an unchanged epoch (`passMark`, `quiet`). Dormancy
+only shortens work inside the existing allowance; any epoch change wakes the
+domain. `fullAllowance` is a test seam that disables dormancy and is the
+reference model of `TestCleanupFixedPointMatchesFullAllowance` (identical
+observable state after every drain, 12 seeds × 160 operations). A confirming
+drain costs at most two passes (`TestCleanupFixedPointPassBound`).
+
+**Wake output.** `ratelimit.Catalog.WakeOutput` adds global bucket 11 and device
+bucket 6. Wake output charges only these; `OutputGlobal` (`responses_global`) is
+SSDP only. Specs come from `wakeOutputSpecs` (see ADR-0010); a disabled plan
+keeps an inert `{1,1}`.
+
+**Reserve.** `wakeReserve = min(wol_queue, devices, Q−1)` with WoL enabled.
+`ssdpWorkFree() = Q − workUsed − max(0, reserve − wake.credits)` gates SSDP
+admission, Response grants and Notify; the registry `vacant(wake)` and the bank
+`Limits.Protected` apply the same shortfall to records and leases. Wake may use
+the whole of Q; nothing is evicted. Each Wake sequence holds at most one credit,
+record and lease at a time.
+
+**Terminations.** `WakeTerminations{Completed, Deadline, OutputBudget, Capacity,
+UnknownAttempt, Cancelled, Fault}` counts each sequence once, when its record is
+freed; the first `stop(why)` reason wins. A NextWake rate reservation error is
+Capacity when the budget was available, Fault on fault, otherwise OutputBudget.
+
+**Resources.** `responseState` 360 B, `pending` 440 B (the +80 B is within the
+existing Notify 256 B root allowance, so the pending base term stays 328), rate
+device term 168 B per device and globals 12×24 B. Wake-level cumulative resident
+40211536 B; plus registry 28800 B gives 40240336 B (previously 40238760 B);
+runtime scratch 5074944 B; total 45315280 B within 54083584 B. Global allowances
+are unchanged.

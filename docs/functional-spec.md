@@ -2,7 +2,7 @@
 
 Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
 policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
-the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows, and documents the remaining load and Wake limitations (see testing.md); M3 is not formally closed. Operational integration and device validation below remain
+the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (proposed, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md); M3 is not formally closed. Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map
@@ -379,6 +379,8 @@ k=0 grants no work; k beyond an admission burst denies atomically without splitt
 Egress uses packet buckets only: shared global Rg, client/device/multicast scopes Rd.
 Search charges global+device-side multicast once, Response global+client-IP+device,
 Notify global+device+client-side multicast, WoL global+device per standard 102-byte send.
+Since M3.4-F2 (ADR-0010) the WoL global and device scopes are dedicated Wake buckets
+derived from WoL fields, never Rg/Rd; see the M3.4-F2 section below.
 Exact message/byte capacities and P7-R remain independent. For subscriber s,
 `cost(s)=(1,|M_s|,B(M_s))`; the endpoint physical union U pays `cost(U)` once.
 No subscriber pays messages exclusive to another; no partial-mask fitting or
@@ -520,7 +522,7 @@ Coordinator.Resources adds an explicit registry capacity128+224Q≤28800 B,
 within a32768 B component ceiling; actual ARM64 root72+record208Q is separately
 reported. The global45694976 B resident and8388608 B scratch limits are unchanged,
 as are all prior individual allowances. Conservative cumulative resident40238760 B,
-runtime scratch5074944 B and total45313704 B include a4096 B wrapper scratch
+runtime scratch5074944 B and total45313704 B (M2.6 figures; updated in the M3.4-F2 section) include a4096 B wrapper scratch
 allowance and preserve existing external payload/descriptor terms. Capacity,
 allocated backing, occupancy, caller retention, startup and RSS are distinct.
 
@@ -607,3 +609,33 @@ correlation, accounting or scheduling.
 - **Inert configuration.** It opens nothing.
 
 Details and resource bounds are in the [runtime contract](../internal/relay/README.md).
+
+## M3.4-F2 cleanup convergence and Wake isolation
+
+Proposed in [ADR-0010](adr/ADR-0010-cleanup-convergence-wake-isolation.md); pending
+owner acceptance. Configuration effects are in [configuration](configuration.md#limits-and-rates).
+
+- **Fixed point.** Every reconciliation-enabling mutation bumps a private epoch;
+  `Advance` only observes. The legacy ring is dormant after P+P+E consecutive
+  non-mutating primitives, the Response domain after a complete unchanged pass,
+  both with an unchanged epoch; any later mutation wakes them. Sweep allowance,
+  exclusive deadlines and the worst-case bound are unchanged. A differential test
+  against the full-allowance model checks identical observable state after every drain.
+- **Wake output.** Wake frames charge only a Wake aggregate bucket and a Wake
+  device bucket: per device `ceil(send_count·1000/cooldown_ms)`≥1 frames/s, burst
+  `send_count`; aggregate × `min(wol_queue, devices)`. Maxima 2/s and 3 per device,
+  128/s and 192 overall. Leases, escrow, refunds and prudential charging are
+  unchanged. Total egress ≤ Rg + Wake aggregate.
+- **Protected capacity.** With WoL enabled, `min(wol_queue, devices, Q−1)` slots of
+  Q are kept free for Wake in native work, registry and rate leases; SSDP is limited
+  to `Q − used − max(0, reserve − wake_held)`. Live SSDP work is never evicted. With
+  SSDP and WoL enabled, `Q ≤ min(wol_queue, devices)` is a configuration error.
+- **Termination.** Scheduling is unchanged: a denied frame still terminates its
+  sequence; there is no retry. Each sequence is counted once by reason (completed,
+  deadline, output_budget, capacity, unknown_attempt, cancelled, fault) in seven
+  bounded counters exposed by `Coordinator.WakeTerminations`; the relay logs
+  them at powers of two and in the shutdown summary, without identifiers.
+- **Resources.** Response state 344→360 B, pending root 360→440 B (within existing
+  allowances), rate buckets +1 global and +1 per device (+1560 B at D=64). Wake-level
+  cumulative resident 40211536 B; with the registry 40240336 B, runtime scratch
+  5074944 B, total 45315280 B within 54083584 B. Global allowances are unchanged.

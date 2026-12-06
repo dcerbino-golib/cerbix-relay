@@ -386,3 +386,43 @@ func TestReadersAndDepth(t *testing.T) {
 		t.Fatal("depth accepted")
 	}
 }
+
+// With SSDP and WoL both enabled, ssdp_queue must exceed the protected Wake
+// reserve min(wol_queue, devices); otherwise the plan is rejected explicitly
+// rather than silently disabling either protocol.
+func TestSSDPQueueCoversWakeReserve(t *testing.T) {
+	c := mustDecode(t, example(t))
+	if !c.SSDP.Enabled || !c.WoL.Enabled || len(c.Devices) == 0 {
+		t.Fatal("example must enable SSDP and WoL")
+	}
+	l := min(c.Limits.WoLQueue, len(c.Devices))
+	for _, tc := range []struct {
+		q, wolQueue int
+		ssdp, wol   bool
+		ok          bool
+	}{
+		{l, c.Limits.WoLQueue, true, true, false},
+		{l + 1, c.Limits.WoLQueue, true, true, true},
+		{1, 1, true, true, false},
+		{2, 1, true, true, true},
+		{1, c.Limits.WoLQueue, true, false, true},
+	} {
+		x := c
+		x.Limits.SSDPQueue, x.Limits.WoLQueue = tc.q, tc.wolQueue
+		x.WoL.Enabled = tc.wol
+		if !tc.wol {
+			x.Directions.Wake = ""
+			x.Devices = append([]Device(nil), c.Devices...)
+			for i := range x.Devices {
+				x.Devices[i].WoL = nil
+			}
+		}
+		err := Validate(x)
+		if (err == nil) != tc.ok {
+			t.Fatal(tc, err)
+		}
+		if err != nil && err.Error() != "config: relation at $.limits.ssdp_queue" {
+			t.Fatal(err)
+		}
+	}
+}

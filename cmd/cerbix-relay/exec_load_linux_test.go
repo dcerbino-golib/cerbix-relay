@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,15 +42,33 @@ func TestExecLoad(t *testing.T) {
 			section(m, "limits")["pending_per_client"] = min(v, 16)
 		})
 	}
-	t.Logf("LOAD config search_interval=%v pending_total=%q", interval, os.Getenv("CERBIX_RELAY_LOAD_PENDING_TOTAL"))
+	// Saturation scenarios: a tiny SSDP output budget, or a small registry.
+	if os.Getenv("CERBIX_RELAY_LOAD_SSDP_BUDGET_MIN") == "1" {
+		edits = append(edits, func(m map[string]any) {
+			one := map[string]any{"per_second": 1, "burst": 1}
+			section(m, "limits")["responses_global"] = one
+			section(m, "limits")["responses_per_device"] = one
+		})
+	}
+	if v, err := strconv.Atoi(os.Getenv("CERBIX_RELAY_LOAD_SSDP_QUEUE")); err == nil {
+		edits = append(edits, func(m map[string]any) { section(m, "limits")["ssdp_queue"] = v })
+	}
+	burst := os.Getenv("CERBIX_RELAY_LOAD_NOBURST") != "1"
+	t.Logf("LOAD config search_interval=%v pending_total=%q burst=%v ssdp_budget_min=%q ssdp_queue=%q", interval,
+		os.Getenv("CERBIX_RELAY_LOAD_PENDING_TOTAL"), burst, os.Getenv("CERBIX_RELAY_LOAD_SSDP_BUDGET_MIN"), os.Getenv("CERBIX_RELAY_LOAD_SSDP_QUEUE"))
 	cp, dp := openPeer(t, "client0p", "client0"), openPeer(t, "device0p", "device0")
 	p := launch(t, bin, nil, "--config", writeConfig(t, edits...))
 	p.ready(t)
 	pid := p.cmd.Process.Pid
 	cp.collect(20 * time.Millisecond)
 	dp.collect(20 * time.Millisecond)
+	// Quiescent descriptor baseline, before any load.
+	base, err := quiescentFDs(pid)
+	if err != nil {
+		t.Fatal("baseline descriptors", err)
+	}
 
-	var stop atomic.Bool
+	var stop, paused atomic.Bool
 	halt := make(chan struct{})
 	var wg sync.WaitGroup
 	var searches, responsesIn, responsesOut, deviceSearches, wakeFrames, invalid, injectErr atomic.Uint64
@@ -108,6 +127,9 @@ func TestExecLoad(t *testing.T) {
 			case <-halt:
 				return
 			}
+			if paused.Load() {
+				continue
+			}
 			h := netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(10 + i%40)}), 50000)
 			if cp.send(h, group, searchWire(root)) != nil {
 				injectErr.Add(1)
@@ -124,7 +146,9 @@ func TestExecLoad(t *testing.T) {
 		macs := [2]string{macA, macB}
 		for i := 0; !stop.Load(); i++ {
 			at := time.Now()
-			if cp.send(wakeHost, clientBC, standard(t, macs[i%2])) == nil {
+			if paused.Load() {
+				i--
+			} else if cp.send(wakeHost, clientBC, standard(t, macs[i%2])) == nil {
 				mu.Lock()
 				wakeIn = append(wakeIn, wakeEvent{at, byte(0x10 + i%2)})
 				mu.Unlock()
@@ -153,7 +177,7 @@ func TestExecLoad(t *testing.T) {
 	for time.Since(begin) < duration {
 		time.Sleep(250 * time.Millisecond)
 		probe()
-		if !burstDone && time.Since(begin) > duration/2 {
+		if burst && !burstDone && time.Since(begin) > duration/2 {
 			// Invalid and unauthorized burst, as fast as injection allows.
 			bs := time.Now()
 			pad := "X-PAD: " + strings.Repeat("p", 600) + "\r\n"
@@ -176,6 +200,21 @@ func TestExecLoad(t *testing.T) {
 		}
 	}
 	elapsed := time.Since(begin)
+	// Descriptor check at a quiescent point: injection paused, the relay
+	// drained. probeOrigin opens and closes one transient socket per ingress
+	// datagram, so a sample taken under traffic may include it; a stable
+	// quiescent set equal to the baseline (same descriptors, same targets)
+	// shows every transient descriptor was actually released.
+	paused.Store(true)
+	end, err := quiescentFDs(pid)
+	if err != nil {
+		t.Error("quiescent descriptors", err)
+	} else if !slicesEqual(base, end) {
+		t.Errorf("descriptors not released at quiescence:\nbase %v\nend  %v", base, end)
+	}
+	t.Logf("LOAD quiescent_fds %d->%d", len(base), len(end))
+	paused.Store(false)
+	time.Sleep(500 * time.Millisecond)       // shutdown is measured under load again
 	code, took := p.stop(t, syscall.SIGTERM) // load generators still running
 	stop.Store(true)
 	close(halt)
@@ -212,10 +251,12 @@ func TestExecLoad(t *testing.T) {
 	}
 	if len(samples) > 1 {
 		a, b := samples[0], samples[len(samples)-1]
-		t.Logf("LOAD cpu_total=%v cpu_share=%.1f%% rss_kb %d->%d hwm_kb=%d fds %d->%d", b.cpu, 100*b.cpu.Seconds()/b.at.Seconds(), a.rss, b.rss, b.hwm, a.fds, b.fds)
-		if b.fds != a.fds {
-			t.Errorf("descriptor count changed under load: %d -> %d", a.fds, b.fds)
-		}
+		// Samples under traffic may include a transient probe descriptor;
+		// they are reported, and the leak check is the quiescent one above.
+		t.Logf("LOAD cpu_total=%v cpu_share=%.1f%% rss_kb %d->%d hwm_kb=%d fds_under_load %d->%d", b.cpu, 100*b.cpu.Seconds()/b.at.Seconds(), a.rss, b.rss, b.hwm, a.fds, b.fds)
+	}
+	if m := wakeEndsRE.FindStringSubmatch(p.logs.String()); m != nil {
+		t.Logf("LOAD wake_terminations %s", m[1])
 	}
 	if len(first) == 0 {
 		t.Error("no Wake progressed under load")
@@ -223,6 +264,63 @@ func TestExecLoad(t *testing.T) {
 	if lines > 200 {
 		t.Errorf("log not bounded: %d lines", lines)
 	}
+}
+
+var wakeEndsRE = regexp.MustCompile(`"wake sequence terminations" (completed=\d+ deadline=\d+ output_budget=\d+ capacity=\d+ unknown_attempt=\d+ cancelled=\d+ fault=\d+)`)
+
+// fdTargets lists pid's descriptors as "fd=target" (sorted): the same set
+// means the same descriptors, not merely the same count.
+func fdTargets(pid int) ([]string, error) {
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	e, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, x := range e {
+		l, err := os.Readlink(dir + "/" + x.Name())
+		if err != nil {
+			continue // closed between ReadDir and Readlink: transient
+		}
+		out = append(out, x.Name()+"="+l)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// quiescentFDs waits (at most 5 s) until three consecutive reads 100 ms apart
+// return the same descriptor set, and returns it.
+func quiescentFDs(pid int) ([]string, error) {
+	var last []string
+	same := 0
+	for i := 0; i < 50; i++ {
+		cur, err := fdTargets(pid)
+		if err != nil {
+			return nil, err
+		}
+		if slicesEqual(cur, last) {
+			if same++; same == 2 {
+				return cur, nil
+			}
+		} else {
+			same = 0
+		}
+		last = cur
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("descriptor set never stabilized: %v", last)
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func stats(d []time.Duration) string {

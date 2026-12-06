@@ -19,6 +19,12 @@ func Validate(cfg Config) error {
 	if len(cfg.Devices) > cfg.Limits.MaxDevices {
 		return fail("items", "$.devices")
 	}
+	// Wake keeps one protected ssdp_queue slot per concurrently admissible
+	// sequence, min(wol_queue, devices); SSDP needs at least one more. An
+	// SSDP+WoL plan that cannot hold both is rejected, never silently narrowed.
+	if cfg.SSDP.Enabled && cfg.WoL.Enabled && cfg.Limits.SSDPQueue <= min(cfg.Limits.WoLQueue, len(cfg.Devices)) {
+		return fail("relation", "$.limits.ssdp_queue")
+	}
 	if len(cfg.ClientSources) > 64 {
 		return fail("items", "$.client_sources")
 	}

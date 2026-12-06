@@ -25,11 +25,12 @@ func testCatalog(r, b uint64) Catalog {
 	for i := range c.Device {
 		c.Device[i] = s
 	}
+	c.WakeOutput = [2]Spec{s, s}
 	return c
 }
 func testBank(t *testing.T, clients, leases int) *Bank {
 	t.Helper()
-	b, e := New(testCatalog(1, 1), Limits{clients, 1, leases})
+	b, e := New(testCatalog(1, 1), Limits{clients, 1, leases, 0})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -162,7 +163,7 @@ func TestPinnedClientReadOnlyLookup(t *testing.T) {
 		t.Fatal(e)
 	}
 	rootBefore := *b.state
-	var globalsBefore [11]Bucket
+	var globalsBefore [12]Bucket
 	copy(globalsBefore[:], b.state.globals)
 	var ledgerBefore [1]record
 	copy(ledgerBefore[:], b.state.records)
@@ -270,6 +271,7 @@ func TestPublicPinnedLookupWithoutAdmission(t *testing.T) {
 	for i := range c.Device {
 		c.Device[i] = spec
 	}
+	c.WakeOutput = [2]Spec{spec, spec}
 	b, err := New(c, Limits{Clients: 1, Devices: 1, Leases: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -486,12 +488,13 @@ func TestBankRationalLifecycle(t *testing.T) {
 func TestBankCopyAndAtomicMultiScope(t *testing.T) {
 	c := testCatalog(1, 1)
 	c.OutputGlobal.Burst = 2
-	b, e := New(c, Limits{2, 1, 2})
+	b, e := New(c, Limits{2, 1, 2, 0})
 	if e != nil {
 		t.Fatal(e)
 	}
 	a := testClient(t, b, 0, 10)
-	first, v, e := b.Reserve(0, Output{Kind: WakeOutput, Device: 0}, 100)
+	// Notify shares the SSDP device output bucket with Response (Wake does not).
+	first, v, e := b.Reserve(0, Output{Kind: NotifyOutput, Device: 0}, 100)
 	if e != nil || v.Status != Ready {
 		t.Fatal(v, e)
 	}
@@ -583,8 +586,10 @@ func checkIndependentDelayedRational(t testing.TB, first int64, count int) {
 		for i := range cat.Device {
 			cat.Device[i] = s
 		}
-		rates := []int64{7, 11, 6, 5, 4}
-		caps := []int64{3, 2, 2, 2, 2}
+		rates := []int64{7, 11, 6, 5, 4, 9, 8}
+		caps := []int64{3, 2, 2, 2, 2, 2, 3}
+		// Wake output has its own aggregate (5) and device (6) buckets.
+		cat.WakeOutput = [2]Spec{{9, 2}, {8, 3}}
 		cat.OutputGlobal = Spec{7, 3}
 		cat.Device[4] = Spec{11, 2}
 		cat.Client[4] = Spec{6, 2}
@@ -600,13 +605,13 @@ func checkIndependentDelayedRational(t testing.TB, first int64, count int) {
 		if err != nil || a.Status != Ready {
 			t.Fatal(a, err)
 		}
-		model := make([]reviewBucket, 5)
+		model := make([]reviewBucket, 7)
 		for i := range model {
 			model[i] = reviewBucket{big.NewRat(caps[i], 1), 0, rates[i], caps[i]}
 		}
 		var list []reviewPermit
 		var now, last int64
-		attempts := make([][]int64, 5)
+		attempts := make([][]int64, 7)
 		for step := 0; step < 220; step++ {
 			now += int64(rng.Intn(19)) * 1234567
 			for i := range model {
@@ -653,7 +658,7 @@ func checkIndependentDelayedRational(t testing.TB, first int64, count int) {
 				}
 			} else {
 				kind := OutputKind(1 + rng.Intn(4))
-				scopes := [][]int{{0, 3}, {0, 1, 2}, {0, 1, 4}, {0, 1}}[int(kind)-1]
+				scopes := [][]int{{0, 3}, {0, 1, 2}, {0, 1, 4}, {5, 6}}[int(kind)-1]
 				ready := len(list) < 8
 				for _, i := range scopes {
 					if model[i].free.Cmp(big.NewRat(1, 1)) < 0 {
@@ -711,5 +716,46 @@ func checkIndependentDelayedRational(t testing.TB, first int64, count int) {
 				}
 			}
 		}
+	}
+}
+
+// Wake output charges only its dedicated aggregate and device buckets: an
+// exhausted SSDP output budget never denies Wake, and Wake never consumes the
+// SSDP budget. The Wake budget itself stays finite.
+func TestWakeOutputBudgetIsolated(t *testing.T) {
+	c := testCatalog(1, 1)
+	c.WakeOutput = [2]Spec{{PerSecond: 1, Burst: 3}, {PerSecond: 1, Burst: 2}}
+	b, e := New(c, Limits{Clients: 2, Devices: 2, Leases: 8})
+	if e != nil {
+		t.Fatal(e)
+	}
+	a := testClient(t, b, 0, 10)
+	// Exhaust SSDP output: global OutputGlobal (burst 1) via one Response.
+	if _, v, e := b.Reserve(0, Output{Kind: ResponseOutput, Device: 0, Client: a}, 100); e != nil || v.Status != Ready {
+		t.Fatal(v, e)
+	}
+	if v, e := b.Availability(0, Output{Kind: NotifyOutput, Device: 1}); e != nil || v.Status == Ready {
+		t.Fatal("SSDP budget not exhausted", v, e)
+	}
+	ssdp := b.state.globals[8]
+	for i := 0; i < 2; i++ {
+		if _, v, e := b.Reserve(0, Output{Kind: WakeOutput, Device: 0}, 100); e != nil || v.Status != Ready {
+			t.Fatal("Wake denied by SSDP exhaustion", i, v, e)
+		}
+	}
+	if b.state.globals[8] != ssdp {
+		t.Fatal("Wake charged the SSDP output budget")
+	}
+	if v, e := b.Availability(0, Output{Kind: WakeOutput, Device: 0}); e != nil || v.Status == Ready {
+		t.Fatal("per-device Wake budget unbounded", v, e)
+	}
+	if _, v, e := b.Reserve(0, Output{Kind: WakeOutput, Device: 1}, 100); e != nil || v.Status != Ready {
+		t.Fatal("other device", v, e)
+	}
+	if v, e := b.Availability(0, Output{Kind: WakeOutput, Device: 1}); e != nil || v.Status == Ready {
+		t.Fatal("aggregate Wake budget unbounded", v, e)
+	}
+	if _, _, e := b.Reserve(0, Output{Kind: WakeOutput, Device: 2}, 100); e == nil {
+		t.Fatal("unknown device")
 	}
 }

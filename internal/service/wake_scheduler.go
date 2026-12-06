@@ -15,6 +15,58 @@ type WakeStatistics struct {
 	WorkCredits, Borrowed, AwaitingOutcome, AwaitingReturn, AwaitingFence int
 	CoolingKnown, CoolingUpper                                            int
 }
+
+// WakeTerminations counts ended Wake sequences by a closed set of reasons,
+// once per sequence when its record is released. It is bounded (fixed size),
+// carries no identifier and is distinct from ingress denial (AdmitWake errors)
+// and from attempted frame outcomes (ObserveWakeOutcome).
+type WakeTerminations struct {
+	// Completed: every configured frame was attempted.
+	Completed uint64
+	// Deadline: the exclusive sequence end was reached, or the next frame
+	// could not be paced before it. No catch-up is attempted.
+	Deadline uint64
+	// OutputBudget: the dedicated Wake output budget denied a frame.
+	OutputBudget uint64
+	// Capacity: native work, registry record or ledger lease was full.
+	Capacity uint64
+	// UnknownAttempt: a frame outcome without a known attempt time (failed or
+	// indeterminate) ended it, since pacing cannot be derived from it.
+	UnknownAttempt uint64
+	// Cancelled: explicit cancel, teardown or shutdown.
+	Cancelled uint64
+	// Fault: an engine fault or contradictory fact.
+	Fault uint64
+}
+
+const (
+	wakeEndCompleted uint8 = iota + 1
+	wakeEndDeadline
+	wakeEndOutputBudget
+	wakeEndCapacity
+	wakeEndUnknownAttempt
+	wakeEndCancelled
+	wakeEndFault
+	wakeEnds = wakeEndFault
+)
+
+// stop terminates a sequence, keeping the first reason it was given.
+func (x *wakeRecord) stop(why uint8) {
+	if x.flags&wakeStop == 0 {
+		x.stopWhy = why
+	}
+	x.flags |= wakeStop
+}
+
+// WakeTerminations returns the cumulative counters.
+func (e Engine) WakeTerminations() WakeTerminations {
+	if e.state == nil {
+		return WakeTerminations{}
+	}
+	n := e.state.wakeEnds
+	return WakeTerminations{n[0], n[1], n[2], n[3], n[4], n[5], n[6]}
+}
+
 type wakeParameters struct {
 	interval, cooldown Tick
 	count              uint8
@@ -33,6 +85,7 @@ type wakeRecord struct {
 	certificate                                                        int32
 	flags                                                              uint16
 	ordinal, phase, deviceIndex                                        uint8
+	stopWhy                                                            uint8 // wakeEnd* reason, in padding
 }
 type wakeState struct {
 	params                                    wakeParameters
@@ -221,7 +274,7 @@ func (s *pending) nextWakeSlot(now Tick) int {
 			continue
 		}
 		if now >= x.end {
-			x.flags |= wakeStop
+			x.stop(wakeEndDeadline)
 			s.wakeArm()
 			continue
 		}
@@ -257,16 +310,24 @@ func (e Engine) NextWake(now Tick) (WakeAttempt, error) {
 		return WakeAttempt{}, s.rateFault()
 	}
 	if s.workUsed() >= s.params.SSDPQueue {
-		x.flags |= wakeStop
+		x.stop(wakeEndCapacity)
 		s.wakeArm()
 		return WakeAttempt{}, fail(Full)
 	}
 	if s.next == math.MaxUint64 {
 		return WakeAttempt{}, fail(Overflow)
 	}
-	g, err := s.rateReserve(uint8(r.WakeOutput), int32(best), s.next+1, r.Output{Kind: r.WakeOutput, Device: int(x.deviceIndex)}, x.end)
+	out := r.Output{Kind: r.WakeOutput, Device: int(x.deviceIndex)}
+	g, err := s.rateReserve(uint8(r.WakeOutput), int32(best), s.next+1, out, x.end)
 	if err != nil {
-		x.flags |= wakeStop
+		// A denial with Ready budget availability was a full ledger.
+		why := uint8(wakeEndOutputBudget)
+		if s.fault {
+			why = wakeEndFault
+		} else if a, e := s.rates.bank.Availability(r.Tick(s.now), out); e == nil && a.Status == r.Ready {
+			why = wakeEndCapacity
+		}
+		x.stop(why)
 		s.wakeArm()
 		return WakeAttempt{}, err
 	}
@@ -298,7 +359,7 @@ func (e Engine) HandoffWake(now Tick, a WakeAttempt) error {
 		return fail(Transition)
 	}
 	if now >= x.end {
-		x.flags |= wakeStop
+		x.stop(wakeEndDeadline)
 		s.wakeArm()
 		return fail(ExpiredTime)
 	}
@@ -353,7 +414,8 @@ func (s *pending) wakeEvidence(slot int32, x *wakeRecord) error {
 			return err
 		}
 	}
-	x.flags |= wakeStop | wakeBadAttempt
+	x.stop(wakeEndFault)
+	x.flags |= wakeBadAttempt
 	s.wakeArm()
 	return fault
 }
@@ -395,7 +457,7 @@ func (s *pending) wakePace(x *wakeRecord, at Tick) {
 		return
 	}
 	if at >= x.end || s.wake.params.interval >= x.end-at {
-		x.flags |= wakeStop
+		x.stop(wakeEndDeadline)
 		return
 	}
 	x.due = at + s.wake.params.interval
@@ -502,7 +564,7 @@ func (e Engine) ObserveWakeOutcome(now Tick, a WakeAttempt, o SendOutcome) error
 	} else if o.Kind == NotSent {
 		s.wakePace(x, now)
 	} else {
-		x.flags |= wakeStop
+		x.stop(wakeEndUnknownAttempt)
 		if x.flags&wakeFenced != 0 && x.flags&wakeStarted == 0 {
 			s.wakeDebt(x, x.firstFence, true)
 		}
@@ -590,7 +652,7 @@ func (e Engine) CancelWake(now Tick, id WakeSequenceID) error {
 	if x.flags&wakeStop != 0 {
 		return nil
 	}
-	x.flags |= wakeStop
+	x.stop(wakeEndCancelled)
 	s.wakeArm()
 	return nil
 }
@@ -625,7 +687,7 @@ func (e Engine) TeardownWake(now Tick, a WakeAttempt) error {
 	if err = s.rateApply(uint8(r.WakeOutput), a.key.slot, x.attempt, facts); err != nil {
 		return err
 	}
-	x.flags |= wakeStop
+	x.stop(wakeEndCancelled)
 	if x.flags&wakeFenced == 0 {
 		x.flags |= wakeFenced
 		x.firstFence = now
@@ -683,6 +745,7 @@ func (s *pending) wakeFinish(slot int32, x *wakeRecord) {
 				s.cleanupCtl |= wakeNotice
 			}
 		}
+		s.epoch++ // a recycled lease (and possibly a work credit) is free again
 		x.attempt = 0
 		x.certificate = rateNever
 		x.phase = wakeScheduled
@@ -690,13 +753,22 @@ func (s *pending) wakeFinish(slot int32, x *wakeRecord) {
 		x.outcome = SendOutcome{}
 		x.firstFence = 0
 	}
-	if s.fault || s.now >= x.end || x.ordinal >= w.params.count {
-		x.flags |= wakeStop
+	switch {
+	case s.fault:
+		x.stop(wakeEndFault)
+	case x.ordinal >= w.params.count:
+		x.stop(wakeEndCompleted)
+	case s.now >= x.end:
+		x.stop(wakeEndDeadline)
 	}
 	if x.flags&wakeStop != 0 {
+		if x.stopWhy >= 1 && x.stopWhy <= wakeEnds {
+			s.wakeEnds[x.stopWhy-1]++
+		}
 		w.devices[x.deviceIndex].slot = -1
 		*x = wakeRecord{}
 		w.used--
+		s.epoch++
 	}
 }
 func (s *pending) wakeCollect(x *wakeRecord, include func(Tick)) bool {
@@ -727,8 +799,10 @@ func (s *pending) wakeStep() {
 	w.cursor = (w.cursor + 1) % int32(len(w.records))
 	w.remaining--
 	if x.id != 0 {
-		if s.fault || s.now >= x.end {
-			x.flags |= wakeStop
+		if s.fault {
+			x.stop(wakeEndFault)
+		} else if s.now >= x.end {
+			x.stop(wakeEndDeadline)
 		}
 		if x.flags&wakeStop != 0 && x.phase == wakeReserved {
 			if err := s.rateApply(uint8(r.WakeOutput), slot, x.attempt, r.RevokedBeforeHandoff); err == nil {

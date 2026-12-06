@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"math/bits"
 	"sync/atomic"
 
 	"github.com/dcerbino-golib/cerbix-relay/internal/policy"
@@ -49,6 +51,37 @@ type stats struct {
 	notSent  [classes][preAttempts]uint64
 	claims   [classes]uint64
 	claimErr [classes]uint64
+	wakeEnds [wakeEndKinds]uint64 // last observed service.WakeTerminations
+}
+
+// Wake sequence termination reasons, in service.WakeTerminations field order.
+const wakeEndKinds = 7
+
+var wakeEndNames = [wakeEndKinds]string{"completed", "deadline", "output-budget", "capacity", "unknown-attempt", "cancelled", "fault"}
+
+func wakeEndCounts(t service.WakeTerminations) [wakeEndKinds]uint64 {
+	return [wakeEndKinds]uint64{t.Completed, t.Deadline, t.OutputBudget, t.Capacity, t.UnknownAttempt, t.Cancelled, t.Fault}
+}
+
+// wake logs a termination reason only when its counter crosses a power of
+// two, so the log stays O(log n) per reason; Completed is logged at Debug.
+func (s *stats) wake(log *slog.Logger, t service.WakeTerminations) {
+	now := wakeEndCounts(t)
+	for i, n := range now {
+		last := s.wakeEnds[i]
+		if n <= last {
+			continue
+		}
+		s.wakeEnds[i] = n
+		if bits.Len64(n) == bits.Len64(last) && !logged(n) {
+			continue
+		}
+		level := slog.LevelInfo
+		if i == 0 {
+			level = slog.LevelDebug
+		}
+		log.Log(context.Background(), level, "wake sequence ended", "reason", wakeEndNames[i], "count", n)
+	}
 }
 
 // logged reports whether a counter that just reached n should be logged:
@@ -140,4 +173,7 @@ func (s *stats) summary(log *slog.Logger) {
 	}
 	log.Info("relay counters", "ingress", ingress, "rejected", rejected, "denied", denied,
 		"accepted", accepted, "failed", failed, "indeterminate", unknown, "not_sent", notSent)
+	w := s.wakeEnds
+	log.Info("wake sequence terminations", "completed", w[0], "deadline", w[1], "output_budget", w[2],
+		"capacity", w[3], "unknown_attempt", w[4], "cancelled", w[5], "fault", w[6])
 }

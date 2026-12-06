@@ -104,6 +104,8 @@ type pending struct {
 	notify                        *notifyState
 	cleanupCtl                    uint8
 	legacyTurn                    bool
+	wakeReserve                   uint8 // Q work/registry/lease slots protected for Wake
+	fullAllowance                 bool  // test reference only: no fixed-point stop
 	wake                          *wakeState
 	responses                     *responseState
 	plan                          policy.Plan
@@ -124,6 +126,14 @@ type pending struct {
 	cursor                        int
 	sweep                         int
 	capacityCharge                int
+	// epoch counts every state change that may enable further cleanup: each
+	// public operation (begin), each dirty() and each mutating cleanup
+	// primitive. A cleanup ring stays dormant while it has completed one full
+	// pass without any change (fixed point) and epoch is unchanged since.
+	epoch      uint64
+	legacyMark uint64
+	legacyCalm int
+	wakeEnds   [wakeEnds]uint64 // WakeTerminations, by wakeEnd* reason
 }
 
 func mul(a, b int) (int, bool) {
@@ -171,6 +181,13 @@ func New(plan policy.Plan) (Engine, error) {
 		}
 	}
 	s := &pending{plan: plan, params: p, freeSub: 0, freePhys: 0, freeEdge: -1, capacityCharge: charge}
+	if w, err := plan.WakeParameters(); err == nil && w.Enabled {
+		// One protected Q slot per concurrently admissible Wake sequence (each
+		// holds at most one frame credit, registry record and lease at a
+		// time). SSDP always keeps at least one slot; configuration validation
+		// rejects an SSDP+WoL plan whose ssdp_queue cannot cover both.
+		s.wakeReserve = uint8(max(0, min(w.Queue, p.Devices, p.SSDPQueue-1)))
+	}
 	s.subs = make([]subscriber, p.PendingTotal)
 	s.phys = make([]physical, p.PendingTotal)
 	s.edges = make([]membership, j)
@@ -190,7 +207,19 @@ func New(plan policy.Plan) (Engine, error) {
 	return Engine{s}, nil
 }
 
+// begin enters every public operation except Advance. Any such operation may
+// mutate state that cleanup reads, so it conservatively ends every fixed point.
 func (e Engine) begin(now Tick) (*pending, error) {
+	s, err := e.observe(now)
+	if err == nil {
+		s.epoch++
+	}
+	return s, err
+}
+
+// observe validates and applies the clock. Advance uses it directly: moving the
+// clock changes cleanup state only by reaching a deadline, which calls dirty.
+func (e Engine) observe(now Tick) (*pending, error) {
 	s := e.state
 	if s == nil {
 		return nil, fail(Invalid)

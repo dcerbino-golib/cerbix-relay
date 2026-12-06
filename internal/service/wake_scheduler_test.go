@@ -400,11 +400,16 @@ func TestWakeDeadlineHistoricalAndMax(t *testing.T) {
 	wakeDrain(t, e, now)
 }
 func TestWakeFullCancelExpiryAndLayout(t *testing.T) {
-	c, e, m, raw := wakeFixture(t, 2, 1, 1, 2)
+	c, e, m, raw := wakeFixture(t, 2, 1, 3, 2)
 	id := wakeAdmit(t, e, 0, m, raw)
 	a, _ := wakeHand(t, e, 0)
 	raw2, _ := wol.BuildStandard(c.Devices[1].WoL.MAC)
 	wakeAdmit(t, e, 0, m, raw2[:])
+	// A valid plan's reserve keeps Wake below Q; inject a full Q (reserve
+	// removed, genuine Searches) to prove Wake never bypasses the Q ceiling.
+	e.state.wakeReserve = 0
+	admit(t, e, c, 0, 45000, root)
+	admit(t, e, c, 0, 45001, other)
 	if _, err := e.NextWake(0); err == nil {
 		t.Fatal("Q bypass")
 	}
@@ -441,6 +446,9 @@ func TestWakeFullCancelExpiryAndLayout(t *testing.T) {
 
 func TestWakeCreditNoticeReleasesReadyHold(t *testing.T) {
 	c, e, m, raw := wakeFixture(t, 1, 1, 2, 1)
+	// With the protected reserve a Wake credit return refills only the
+	// reserve; this regression keeps the notice path covered without it.
+	e.state.wakeReserve = 0
 	a := admit(t, e, c, 0, 45000, root)
 	at := seal(t, e, 0, a.Searches[0])
 	wakeAdmit(t, e, 0, m, raw)
@@ -610,14 +618,27 @@ func TestWakeIdleUnknownOverflowAndRegressiveClock(t *testing.T) {
 // Time is a rational number of seconds, not the production fixed-point helper.
 func TestWakeEscrowIndependentRational(t *testing.T) {
 	c, _, m, raw := wakeFixture(t, 3, 1, 4, 2)
-	c.Limits.ResponsesGlobal = config.Rate{PerSecond: 1, Burst: 2}
-	c.Limits.ResponsesPerDevice = config.Rate{PerSecond: 1, Burst: 2}
 	p, err := policy.Compile(c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e, err := NewAccounted(p)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Wake output has a dedicated budget derived from the WoL configuration
+	// (wakeOutputSpecs). This model narrows it, before any use, to aggregate
+	// and per-device {1/s, burst 2} so the escrow arithmetic stays visible.
+	v, err := p.RateParameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat.WakeOutput = [2]r.Spec{{PerSecond: 1, Burst: 2}, {PerSecond: 1, Burst: 2}}
+	if e.state.rates.bank, err = r.New(cat, r.Limits{Clients: e.state.params.PendingTotal, Devices: e.state.params.Devices, Leases: e.state.params.SSDPQueue}); err != nil {
 		t.Fatal(err)
 	}
 	id := wakeAdmit(t, e, 0, m, raw)
@@ -700,7 +721,7 @@ func TestWakeMaximumEnvelopeAndBacking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Capacity.WakeSlabs+v.Capacity.WakeControl != 17408 || v.Capacity.ScopedResident != 40209960 || v.Capacity.ScratchUpper != 5070848 {
+	if v.Capacity.WakeSlabs+v.Capacity.WakeControl != 17408 || v.Capacity.ScopedResident != 40211536 || v.Capacity.ScratchUpper != 5070848 {
 		t.Fatal(v.Capacity)
 	}
 	raw, _ := wol.BuildStandard(c.Devices[0].WoL.MAC)
@@ -815,7 +836,12 @@ func TestWakeTemporalLinearListOracle(t *testing.T) {
 func TestWakePrepublicationFailureInjection(t *testing.T) {
 	for _, which := range []string{"certificate-retired", "certificate-live", "direct-retired", "direct-live", "device-slot", "device-index", "used-slots", "serial-overflow", "q-full", "ledger-full"} {
 		t.Run(which, func(t *testing.T) {
-			c, e, m, raw := wakeFixture(t, 1, 1, 1, 1)
+			// SSDP+WoL needs ssdp_queue > the protected Wake reserve (1 here).
+			n := 1
+			if which == "ledger-full" {
+				n = 3 // the dedicated Wake budget (burst n) outlasts the 2 leases
+			}
+			c, e, m, raw := wakeFixture(t, n, 1, 2, 1)
 			id := wakeAdmit(t, e, 0, m, raw)
 			x := &e.state.wake.records[id.key.slot]
 			switch which {
@@ -836,7 +862,15 @@ func TestWakePrepublicationFailureInjection(t *testing.T) {
 			case "serial-overflow":
 				e.state.next = math.MaxUint64
 			case "q-full":
-				admit(t, e, c, 0, 45000, root) // genuine Search owns the sole Q work credit
+				// The protected reserve keeps SSDP out of Wake's slot, so a
+				// valid plan cannot fill Q against Wake. Remove the reserve to
+				// inject a full Q with genuine Searches.
+				e.state.wakeReserve = 0
+				admit(t, e, c, 0, 45000, root)
+				admit(t, e, c, 0, 45001, other)
+				if e.state.workUsed() != e.state.params.SSDPQueue {
+					t.Fatal("Q not full")
+				}
 			case "ledger-full":
 				candidate, err := e.state.plan.EvaluateWoL(m, raw)
 				if err != nil {
@@ -847,8 +881,10 @@ func TestWakePrepublicationFailureInjection(t *testing.T) {
 					t.Fatal(err)
 				}
 				// Existing M2.4 private primitive fills the ledger without native work.
-				if _, err = e.state.reserveWakeAccounted(p, wakeFloor); err != nil {
-					t.Fatal(err)
+				for range 2 {
+					if _, err = e.state.reserveWakeAccounted(p, wakeFloor); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			ordinal := x.ordinal

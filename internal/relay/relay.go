@@ -399,6 +399,7 @@ func (o *owner) settle(now service.Tick) error {
 			}
 		}
 		if !progressed {
+			o.stats.wake(o.log, o.coord.WakeTerminations())
 			return nil
 		}
 		if err = o.drain(now); err != nil {
@@ -541,6 +542,7 @@ func (o *owner) shutdown() error {
 	if r, err := o.coord.Resources(); err == nil && r.RegistryUsed != 0 {
 		o.log.Warn("relay shutdown with unreconciled registry records", "records", r.RegistryUsed)
 	}
+	o.stats.wake(o.log, o.coord.WakeTerminations())
 	o.stats.summary(o.log)
 	return errors.Join(errs...)
 }

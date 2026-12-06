@@ -20,18 +20,18 @@ func TestResourceFormulasAndLayouts(t *testing.T) {
 				// Independent substitution of occupied byte ranges; no use of
 				// the production summation helper as the test oracle.
 				c2 := 328 + 112*n + 200*n + 48*n*d
-				c3 := 344 + 144*r + 112*r*n + 688*q + 16*r*8 + 18*d
+				c3 := 360 + 144*r + 112*r*n + 688*q + 16*r*8 + 18*d
 				want := c2 + c3 + 2097152 + 159*(n+r) + r*8192 + 2*q*8192 + 48*q
 				if err != nil || v.PendingSlabs != c2 || v.ResponseSlabs != c3 || v.ScopedResident != want || want > 45694976 {
 					t.Fatal(n, d, q, v, err, want)
 				}
-				if n == 1024 && d == 64 && q == 128 && (c2 != 3465544 || c3 != 29519320 || want != 39485984) {
+				if n == 1024 && d == 64 && q == 128 && (c2 != 3465544 || c3 != 29519336 || want != 39486000) {
 					t.Fatal("maximum", v)
 				}
 			}
 		}
 	}
-	if unsafe.Sizeof(pending{}) != 360 || unsafe.Sizeof(responseState{}) != 344 || unsafe.Sizeof(subscriber{}) != 112 || unsafe.Sizeof(physical{}) != 200 || unsafe.Sizeof(membership{}) != 48 || unsafe.Sizeof(responseBatch{}) != 144 || unsafe.Sizeof(responseAssociation{})+unsafe.Sizeof(holdLink{}) != 64 || unsafe.Sizeof(responseEndpoint{}) != 48 || unsafe.Sizeof(delivery{}) != 688 {
+	if unsafe.Sizeof(pending{}) != 440 || unsafe.Sizeof(responseState{}) != 360 || unsafe.Sizeof(subscriber{}) != 112 || unsafe.Sizeof(physical{}) != 200 || unsafe.Sizeof(membership{}) != 48 || unsafe.Sizeof(responseBatch{}) != 144 || unsafe.Sizeof(responseAssociation{})+unsafe.Sizeof(holdLink{}) != 64 || unsafe.Sizeof(responseEndpoint{}) != 48 || unsafe.Sizeof(delivery{}) != 688 {
 		t.Fatal("accounted layout changed")
 	}
 	if unsafe.Sizeof(SearchAttempt{})+unsafe.Sizeof([]byte{}) != 48 || unsafe.Sizeof(DeliveryCandidate{})+unsafe.Sizeof([]byte{}) != 48 {
@@ -193,7 +193,7 @@ func TestRuntimeScratchDimensionalPremises(t *testing.T) {
 
 func TestRateResourceEnvelopes(t *testing.T) {
 	v, err := rateCapacity(1024, 64, 128, 4096)
-	if err != nil || v.ClientDevice != 156672 || v.Globals != 264 || v.LedgerBinding != 16384 || v.SubscriberPins != 16384 || v.Indices != 20992 || v.Root != 1024 || v.Total != 211720 {
+	if err != nil || v.ClientDevice != 158208 || v.Globals != 288 || v.LedgerBinding != 16384 || v.SubscriberPins != 16384 || v.Indices != 20992 || v.Root != 1024 || v.Total != 213280 {
 		t.Fatal(v, err)
 	}
 	for _, x := range []int{-1, math.MaxInt} {

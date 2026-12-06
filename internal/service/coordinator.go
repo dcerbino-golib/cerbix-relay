@@ -95,7 +95,11 @@ func (s *coordinator) arm() {
 		s.remaining = len(s.records)
 	}
 }
-func (s *coordinator) vacant() (int, error) {
+
+// vacant returns a free registry record. SSDP callers (wake false) may not
+// take the protected Wake records: at most len(records)-wakeShortfall of them
+// are SSDP-occupied, counted in the same bounded pass. Wake may use any.
+func (s *coordinator) vacant(wake bool) (int, error) {
 	if s.stopped || s.engine.state.fault {
 		return -1, fail(Lifecycle)
 	}
@@ -106,7 +110,7 @@ func (s *coordinator) vacant() (int, error) {
 	// the matching record. Reuse the authenticated retirement path, not a
 	// second completion predicate. One bounded Q pass also releases completed
 	// Notify mirrors before callers test shared work capacity.
-	first := -1
+	first, used, wakes := -1, 0, 0
 	for i := range s.records {
 		if s.records[i].id != 0 {
 			s.retire(i)
@@ -114,11 +118,18 @@ func (s *coordinator) vacant() (int, error) {
 		if s.engine.state.fault {
 			return -1, fail(Lifecycle)
 		}
-		if s.records[i].id == 0 && first < 0 {
-			first = i
+		if x := &s.records[i]; x.id == 0 {
+			if first < 0 {
+				first = i
+			}
+		} else {
+			used++
+			if r.OutputKind(x.native.kind) == r.WakeOutput {
+				wakes++
+			}
 		}
 	}
-	if first >= 0 {
+	if first >= 0 && (wake || used < len(s.records)-max(0, int(s.engine.state.wakeReserve)-wakes)) {
 		return first, nil
 	}
 	return -1, fail(Full)
@@ -278,7 +289,7 @@ func (c Coordinator) NextSearch(now Tick) (SendIntent, error) {
 	if err != nil {
 		return SendIntent{}, err
 	}
-	i, err := s.vacant()
+	i, err := s.vacant(false)
 	if err != nil {
 		return SendIntent{}, err
 	}
@@ -304,7 +315,7 @@ func (c Coordinator) NextResponse(now Tick, capacity policy.Cost) (SendIntent, e
 	if err != nil {
 		return SendIntent{}, err
 	}
-	i, err := s.vacant()
+	i, err := s.vacant(false)
 	if err != nil {
 		return SendIntent{}, err
 	}
@@ -326,13 +337,13 @@ func (c Coordinator) NextWake(now Tick) (SendIntent, error) {
 	if err != nil {
 		return SendIntent{}, err
 	}
-	i, err := s.vacant()
+	i, err := s.vacant(true)
 	if err != nil {
 		if err == fail(Full) && s.engine.state.wake != nil {
 			p := s.engine.state
 			best := p.nextWakeSlot(now)
 			if best >= 0 {
-				p.wake.records[best].flags |= wakeStop
+				p.wake.records[best].stop(wakeEndCapacity)
 				p.wakeArm()
 			}
 		}
@@ -359,14 +370,14 @@ func (c Coordinator) Notify(now Tick, m policy.Metadata, raw []byte) (SendIntent
 	if err != nil {
 		return SendIntent{}, err
 	}
-	i, err := s.vacant()
+	i, err := s.vacant(false)
 	if err != nil {
 		if err == fail(Full) {
 			return SendIntent{}, s.notifyFull(m, raw)
 		}
 		return SendIntent{}, err
 	}
-	if s.engine.state.workUsed() >= len(s.records) {
+	if s.engine.state.ssdpWorkFree() == 0 {
 		return SendIntent{}, s.notifyFull(m, raw)
 	}
 	o, err := s.engine.ReserveNotifyAccounted(now, m, raw)
@@ -762,6 +773,14 @@ func (c Coordinator) Advance(now Tick) (Progress, error) {
 // Faulted reports the global fail-closed fault. It is a read-only observation:
 // it grants no authority, clears nothing and reads no Tick. A runtime uses it
 // to stop operational traffic and exit; a faulted Coordinator is never reused.
+// WakeTerminations returns the bounded Wake sequence termination counters.
+func (c Coordinator) WakeTerminations() WakeTerminations {
+	if c.state == nil {
+		return WakeTerminations{}
+	}
+	return c.state.engine.WakeTerminations()
+}
+
 func (c Coordinator) Faulted() bool {
 	return c.state != nil && c.state.engine.state != nil && c.state.engine.state.fault
 }

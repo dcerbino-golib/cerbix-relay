@@ -403,6 +403,11 @@ func TestCleanupWorkFaultAndShutdownAtMaximumCapacity(t *testing.T) {
 		if v, err := c.Wake(); err != nil || v.Progress.ResponseWork {
 			t.Fatal("work survived fault", v, err)
 		}
+		// A public operation (here the refused NextResponse) conservatively
+		// ends a fixed point: at most one confirming pass per ring.
+		if w := work(t, c, now); w > sparseLimit(c, 1) {
+			t.Fatal("confirming pass not bounded", w)
+		}
 		for i := 0; i < 5; i++ {
 			now += ms
 			if w := work(t, c, now); w != 0 {
@@ -419,6 +424,9 @@ func TestCleanupWorkFaultAndShutdownAtMaximumCapacity(t *testing.T) {
 		auditCoordinator(t, c)
 		if _, err := c.NextSearch(now); err == nil {
 			t.Fatal("shutdown reopened")
+		}
+		if w := work(t, c, now); w > sparseLimit(c, 1) {
+			t.Fatal("confirming pass not bounded", w)
 		}
 		for i := 0; i < 5; i++ {
 			now += ms

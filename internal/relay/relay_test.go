@@ -965,3 +965,39 @@ func TestDispatchClaimRefusedRevokes(t *testing.T) {
 	}
 	h.none()
 }
+
+// Wake termination counters are fixed-size, logged only at powers of two per
+// reason (Completed at Debug), and summarized at shutdown without identifiers.
+func TestRelayWakeTerminationCountersBounded(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	var s stats
+	var w service.WakeTerminations
+	for i := 0; i < 1000; i++ {
+		w.Capacity++
+		if i%2 == 0 {
+			w.Completed++
+		}
+		s.wake(log, w)
+	}
+	s.wake(log, w)                                                    // unchanged counters log nothing
+	if n := strings.Count(buf.String(), `reason=capacity`); n != 10 { // 1,2,4,...,512
+		t.Fatal("capacity lines", n, buf.String())
+	}
+	if strings.Contains(buf.String(), "reason=completed") {
+		t.Fatal("completed logged above debug")
+	}
+	// A jump that skips a power of two is still logged once.
+	w.Deadline = 3
+	s.wake(log, w)
+	w.Deadline = 5
+	s.wake(log, w)
+	if n := strings.Count(buf.String(), "reason=deadline"); n != 2 {
+		t.Fatal("deadline lines", n)
+	}
+	buf.Reset()
+	s.summary(log)
+	if !strings.Contains(buf.String(), `msg="wake sequence terminations" completed=500 deadline=5 output_budget=0 capacity=1000 unknown_attempt=0 cancelled=0 fault=0`) {
+		t.Fatal(buf.String())
+	}
+}

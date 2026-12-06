@@ -68,6 +68,7 @@ func (s *pending) cleanResponseOne() {
 			}
 			r.rawBytes -= b.rawBytes
 			r.used--
+			s.epoch++
 			// Keep the endpoint count so phase 2 still scrubs this row prefix.
 			*b = responseBatch{promotion: b.promotion, endpoints: b.endpoints}
 			return
@@ -77,6 +78,7 @@ func (s *pending) cleanResponseOne() {
 			s.work--
 			r.jobs--
 			s.syncResponseHold(b)
+			s.epoch++
 		}
 	case 1:
 		bi, si := i/p, i%p
@@ -96,11 +98,15 @@ func (s *pending) cleanResponseOne() {
 		b := &r.batches[bi]
 		ep := &r.endpoints[i]
 		if b.id == 0 {
-			*ep = responseEndpoint{}
+			if *ep != (responseEndpoint{}) {
+				*ep = responseEndpoint{}
+				s.epoch++
+			}
 			return
 		}
 		if ep.state == endpointOpen && ep.ready == 0 && ep.pending == 0 {
 			ep.state = endpointClosed
+			s.epoch++
 		}
 	case 3:
 		ti, wi := i/maxWitnesses, i%maxWitnesses
@@ -111,12 +117,14 @@ func (s *pending) cleanResponseOne() {
 		w := &d.witnesses[wi]
 		if d.state == deliveryReserved && !s.validWitness(d, w) {
 			d.state = deliveryReleasing
+			s.epoch++
 		}
 		if d.state == deliveryReleasing {
 			if err := s.ratePreflightRevoke(uint8(ratelimit.ResponseOutput), int32(ti), d.id); err != nil {
 				return
 			}
 			s.releaseWitness(d, w, false)
+			s.epoch++
 		}
 	case 4:
 		d := &r.tickets[i]
@@ -128,11 +136,13 @@ func (s *pending) cleanResponseOne() {
 				return
 			}
 			s.finishDelivery(d, DeliveryNotSent)
+			s.epoch++
 		} else if d.state == deliveryDone {
 			if !s.rateRecycle(uint8(ratelimit.ResponseOutput), int32(i)) {
 				return
 			}
 			*d = delivery{}
+			s.epoch++
 		}
 	}
 }
@@ -153,12 +163,14 @@ func (s *pending) cleanResponseAssociation(bi, si int) {
 	} // pins accounting until ticket is done
 	if ep.state != endpointOpen || !s.associationValid(b, a, si) {
 		s.removeAssociation(bi, si)
+		s.epoch++
 		return
 	}
 	if a.pending && s.phys[a.physSlot].state == Active {
 		s.dropPending(bi, a)
 		b.ready++
 		ep.ready++
+		s.epoch++
 	}
 }
 
@@ -202,7 +214,7 @@ func (s *pending) responseHoldCharge(pi int) (count, bytes int) {
 func (r *responseState) promotionNode(n int) *uint16 {
 	return &r.batches[n/2].promotion[n%2]
 }
-func (r *responseState) repairPromotion(n int) {
+func (r *responseState) repairPromotion(n int) bool {
 	if n >= len(r.batches) {
 		i := n - len(r.batches)
 		b := &r.batches[i]
@@ -210,14 +222,23 @@ func (r *responseState) repairPromotion(n int) {
 		if b.id != 0 && (b.ready > 0 || b.dirty) && !b.credit {
 			v = uint16(i + 1)
 		}
-		*r.promotionNode(n) = v
-		return
+		return r.setPromotion(n, v)
 	}
 	a, b := *r.promotionNode(2 * n), *r.promotionNode(2*n + 1)
 	if a == 0 || (b != 0 && r.batches[b-1].seq < r.batches[a-1].seq) {
 		a = b
 	}
-	*r.promotionNode(n) = a
+	return r.setPromotion(n, a)
+}
+
+// setPromotion reports whether the tournament node changed (a cleanup change).
+func (r *responseState) setPromotion(n int, v uint16) bool {
+	p := r.promotionNode(n)
+	if *p == v {
+		return false
+	}
+	*p = v
+	return true
 }
 
 // Public-event repair is finite O(log R), outside the O(1) cleanup quantum.
@@ -260,8 +281,11 @@ func (s *pending) responseSubscriberChanged(slot int32, id uint64) {
 // revision still matches and no retained deadline has since been reached.
 func (s *pending) finishResponseScan(b *responseBatch) {
 	r := s.responses
-	b.dirty = b.revision != r.scanRevision || (b.associations > 0 && s.now >= r.scanDeadline)
-	b.nextDeadline = r.scanDeadline
+	dirty := b.revision != r.scanRevision || (b.associations > 0 && s.now >= r.scanDeadline)
+	if dirty != b.dirty || b.nextDeadline != r.scanDeadline {
+		s.epoch++
+	}
+	b.dirty, b.nextDeadline = dirty, r.scanDeadline
 }
 func (s *pending) responseStep() {
 	r := s.responses
@@ -278,20 +302,26 @@ func (s *pending) responseStep() {
 			// Finish even an invalidated pass: repeated events do not reset it.
 			s.finishResponseScan(b)
 			leaf := len(r.batches) + r.reconciling
-			r.repairPromotion(leaf)
+			if r.repairPromotion(leaf) {
+				s.epoch++
+			}
 			r.phase, r.cursor = 6, leaf/2
 		}
 	} else if r.phase == 5 { // bottom-up rebuild, one leaf/interior node per step
-		r.repairPromotion(r.cursor)
+		if r.repairPromotion(r.cursor) {
+			s.epoch++
+		}
 		r.cursor--
 		if r.cursor == 0 {
 			r.phase = 6
 		}
 	} else if r.phase == 6 {
 		if r.cursor > 0 { // repair one ancestor after a grant
-			r.repairPromotion(r.cursor)
+			if r.repairPromotion(r.cursor) {
+				s.epoch++
+			}
 			r.cursor /= 2
-		} else if i := *r.promotionNode(1); !s.fault && i != 0 && s.workUsed() < s.params.SSDPQueue {
+		} else if i := *r.promotionNode(1); !s.fault && i != 0 && s.ssdpWorkFree() > 0 {
 			b := &r.batches[i-1]
 			if b.dirty || s.now >= b.nextDeadline {
 				r.reconciling, r.scanRevision, r.scanDeadline = int(i)-1, b.revision, Tick(math.MaxInt64)
@@ -304,6 +334,7 @@ func (s *pending) responseStep() {
 			s.work++
 			r.jobs++
 			s.syncResponseHold(b)
+			s.epoch++
 			leaf := len(r.batches) + int(i) - 1
 			*r.promotionNode(leaf) = 0
 			r.cursor = leaf / 2
@@ -322,14 +353,18 @@ func (s *pending) responseStep() {
 			r.phase = (r.phase + 1) % 5
 			r.cursor = 0
 		}
+		if r.phase == 0 && r.cursor == 0 {
+			r.passMark = s.epoch // a complete pass starts here
+		}
 		if r.phase == 1 || r.phase == 2 {
 			if p := len(s.subs); r.cursor%p >= r.rowExtent(r.cursor/p, r.phase) {
 				// The rest of this row holds nothing to clean: one primitive
 				// moves to the next row (see rowExtent).
 				bi := r.cursor / p
 				b := &r.batches[bi]
-				if r.phase == 2 && b.id == 0 {
+				if r.phase == 2 && b.id == 0 && b.endpoints != 0 {
 					b.endpoints = 0 // residual endpoints of a freed batch are scrubbed
+					s.epoch++
 				}
 				if r.phase == 1 && b.id != 0 {
 					// A live row ends early: complete its scan as the last
@@ -346,6 +381,11 @@ func (s *pending) responseStep() {
 		}
 		s.cleanResponseOne()
 		r.cursor++
+		if r.phase == 4 && r.cursor == len(r.tickets) && r.passMark == s.epoch {
+			// One complete pass from phase 0 changed nothing anywhere: the
+			// next pass would replay it exactly. Dormant until the next change.
+			r.quiet = s.epoch + 1
+		}
 	}
 	r.sweep--
 }
@@ -389,7 +429,7 @@ func (s *pending) responseProgress() (runnable, blocked, ready bool) {
 	if r == nil {
 		return
 	}
-	runnable = r.sweep > 0
+	runnable = s.responseRunnable()
 	blocked = r.borrowed > 0
 	// Conservative O(1) work flag: unborrowed jobs include reserved tickets.
 	ready = r.jobs > r.borrowed && !s.fault

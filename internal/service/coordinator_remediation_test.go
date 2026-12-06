@@ -15,9 +15,13 @@ const registryLagCrasher = "2B!C2C87Y222b000Y000"
 
 // Replay the original public event prefix through the first registry lag (step16).
 // No native/registry state is edited and no authority is fabricated.
+// With two protected Wake slots (two WoL devices) Q 6 replays the original
+// prefix into the same kind of window: the registry is full for SSDP (its
+// limit is Q minus the unused part of the reserve) while one record is
+// complete, so only the lagging retirement can relieve it.
 func coordinatorRegistryLag(t *testing.T) (config.Config, Coordinator, Tick, []SendIntent) {
 	t.Helper()
-	cfg, c := composed(t, 4, 2)
+	cfg, c := composed(t, 6, 2)
 	var now Tick
 	var ids [48]SendIntent
 	count := 0
@@ -65,14 +69,18 @@ func coordinatorRegistryLag(t *testing.T) (config.Config, Coordinator, Tick, []S
 			now += 1000000
 		}
 	}
-	completed := 0
+	completed, wakes := 0, 0
 	for i := range c.state.records {
 		x := &c.state.records[i]
 		if x.id != 0 && coordinatorCompleteForAudit(c.state, x) {
 			completed++
 		}
+		if x.id != 0 && r.OutputKind(x.native.kind) == r.WakeOutput {
+			wakes++
+		}
 	}
-	if c.state.used != 4 || completed != 1 || c.state.engine.state.workUsed() != 3 || c.state.engine.state.fault {
+	ssdpLimit := len(c.state.records) - max(0, int(c.state.engine.state.wakeReserve)-wakes)
+	if c.state.used != ssdpLimit || c.state.used != 5 || completed != 1 || c.state.engine.state.workUsed() != 4 || c.state.engine.state.fault {
 		t.Fatalf("original window changed: used%d completed%d work%d", c.state.used, completed, c.state.engine.state.workUsed())
 	}
 	return cfg, c, now, ids[:count]
@@ -110,15 +118,14 @@ func TestCoordinatorCompletedRegistryDoesNotDenyWake(t *testing.T) {
 func TestCoordinatorCompletedRegistryDoesNotDenyNotify(t *testing.T) {
 	cfg, c, now, original := coordinatorRegistryLag(t)
 	raw := notifyRaw("")
-	id, err := c.Notify(now, notifyMeta(cfg, raw, 0, 50000), raw)
-	if err != nil {
-		t.Fatal("free native Q credit denied/charged", err)
+	// SSDP already holds Q minus the protected reserve: Full is the correct
+	// answer, but it must come from native work, after the lagging completed
+	// record was retired (the registry no longer counts it).
+	if _, err := c.Notify(now, notifyMeta(cfg, raw, 0, 50000), raw); err != fail(Full) || c.state.used != 4 {
+		t.Fatal("protected reserve or lagging retirement", err, c.state.used)
 	}
-	var tx fakeTransport
-	tx.claim(t, c, now, id)
 	auditCoordinator(t, c)
-	complete(t, c, now, id, SendOutcome{Kind: NotSent})
-	if err = c.Shutdown(now); err != nil {
+	if err := c.Shutdown(now); err != nil {
 		t.Fatal(err)
 	}
 	for _, old := range original {
@@ -271,7 +278,8 @@ func TestCoordinatorAttemptCannotPrecedeClaim(t *testing.T) {
 	}
 }
 func TestCoordinatorFullScanPreservesBorrowAndQuarantine(t *testing.T) {
-	cfg, c := composed(t, 1, 1)
+	// Q 3 = one SSDP slot + two protected Wake slots: SSDP sees Full at one.
+	cfg, c := composed(t, 3, 1)
 	_, id := coordSearch(t, c, cfg, 0)
 	var tx fakeTransport
 	tx.claim(t, c, 0, id)

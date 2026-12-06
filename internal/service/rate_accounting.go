@@ -88,6 +88,25 @@ func catalog(p policy.RateParameters) (r.Catalog, error) {
 	}
 	return r.Catalog{PreGlobal: [4]r.Spec{sg2, sg2, rg2, rg2}, AdmissionGlobal: [4]r.Spec{sg, rg, rg, sg}, OutputGlobal: rg, Multicast: [2]r.Spec{rd, rd}, Client: [5]r.Spec{sc2, sc2, sc, sc, rd}, Device: [6]r.Spec{rd2, rd2, rd, rd, sc, rd}}, nil
 }
+
+// wakeOutputSpecs derives the dedicated Wake output budget from the validated
+// WoL configuration; no new configuration field is needed. Per device, the
+// burst is one full sequence (send_count frames) and the refill restores it
+// within one cooldown: ceil(send_count*1000/cooldown_ms) frames/s, at least 1.
+// The aggregate admits that budget for every concurrent sequence, at most
+// min(wol_queue, devices). Validated bounds (send_count<=3, cooldown>=2 s,
+// devices<=64) cap it at 2 frames/s and burst 3 per device, and at 128
+// frames/s and burst 192 overall. A disabled WoL keeps an inert minimal spec.
+func wakeOutputSpecs(w policy.WakeParameters, devices int) [2]r.Spec {
+	ms := uint64(w.Cooldown.Milliseconds())
+	if !w.Enabled || w.SendCount < 1 || ms == 0 {
+		return [2]r.Spec{{PerSecond: 1, Burst: 1}, {PerSecond: 1, Burst: 1}}
+	}
+	n := uint64(w.SendCount)
+	rate := max(1, (n*1000+ms-1)/ms)
+	l := uint64(max(1, min(w.Queue, devices)))
+	return [2]r.Spec{{PerSecond: rate * l, Burst: n * l}, {PerSecond: rate, Burst: n}}
+}
 func direct(n int) []int32 {
 	a := make([]int32, n)
 	for i := range a {
@@ -109,7 +128,12 @@ func NewAccounted(p policy.Plan) (Engine, error) {
 		return Engine{}, err
 	}
 	s := e.state
-	b, err := r.New(c, r.Limits{Clients: s.params.PendingTotal, Devices: s.params.Devices, Leases: s.params.SSDPQueue})
+	w, err := p.WakeParameters()
+	if err != nil {
+		return Engine{}, fail(Invalid)
+	}
+	c.WakeOutput = wakeOutputSpecs(w, s.params.Devices)
+	b, err := r.New(c, r.Limits{Clients: s.params.PendingTotal, Devices: s.params.Devices, Leases: s.params.SSDPQueue, Protected: int(s.wakeReserve)})
 	if err != nil {
 		return Engine{}, fail(Invalid)
 	}
@@ -842,4 +866,21 @@ func (s *pending) workUsed() int {
 		n += s.rates.operationalNotify
 	}
 	return n
+}
+
+// wakeShortfall is the part of the protected Wake reserve not currently used
+// by Wake itself: SSDP may never occupy it.
+func (s *pending) wakeShortfall() int {
+	used := 0
+	if s.wake != nil {
+		used = int(s.wake.credits)
+	}
+	return max(0, int(s.wakeReserve)-used)
+}
+
+// ssdpWorkFree is the native Q work SSDP (Search, Response, Notify) may still
+// acquire. Wake acquires against the whole of Q; the reserve is never evicted
+// from live SSDP work, it is only kept free.
+func (s *pending) ssdpWorkFree() int {
+	return max(0, s.params.SSDPQueue-s.workUsed()-s.wakeShortfall())
 }

@@ -241,7 +241,8 @@ func TestCoordinatorWakeStandardThinQ(t *testing.T) {
 	}
 }
 func TestCoordinatorSharedQAndCancel(t *testing.T) {
-	cfg, c := composed(t, 1, 1)
+	// Q 3 = two protected Wake slots (two WoL devices) + one shared SSDP slot.
+	cfg, c := composed(t, 3, 1)
 	raw := notifyRaw("")
 	id, err := c.Notify(0, notifyMeta(cfg, raw, 0, 50000), raw)
 	if err != nil {
@@ -424,7 +425,7 @@ func TestCoordinatorLayoutAndResourceEnvelope(t *testing.T) {
 	if maxRegistry > CoordinatorResidentAllowance {
 		t.Fatal("registry allowance")
 	}
-	if 40209960+maxRegistry > ResidentAllowance || 5070848+CoordinatorScratchAllowance > RuntimeScratchAllowance {
+	if 40211536+maxRegistry > ResidentAllowance || 5070848+CoordinatorScratchAllowance > RuntimeScratchAllowance {
 		t.Fatal("global allowance")
 	}
 	v, err := c.Resources()
@@ -444,7 +445,8 @@ func notifyWakeDestination(c config.Config) netip.AddrPort {
 }
 
 func TestCoordinatorMixedFourClassesAndReplay(t *testing.T) {
-	cfg, c := composed(t, 4, 1)
+	// Q 5 = three SSDP slots + two protected Wake slots (one used below).
+	cfg, c := composed(t, 5, 1)
 	_, search := coordSearch(t, c, cfg, 0)
 	var tx fakeTransport
 	tx.claim(t, c, 0, search)
@@ -562,17 +564,55 @@ func TestCoordinatorPayloadEndpointPairing(t *testing.T) {
 }
 
 func TestCoordinatorWakeFullTerminatesAndCancellationDrains(t *testing.T) {
-	cfg, c := composed(t, 1, 1)
+	// Q 3 = one SSDP slot + two protected Wake slots (two WoL devices).
+	cfg, c := composed(t, 3, 1)
 	nr := notifyRaw("")
 	id, err := c.Notify(0, notifyMeta(cfg, nr, 0, 50000), nr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wr, _ := wol.BuildStandard(cfg.Devices[0].WoL.MAC)
-	m := metadata(cfg, 102, 50000)
-	m.Role = policy.WakeIngress
-	m.Destination = notifyWakeDestination(cfg)
-	if _, err = c.AdmitWake(0, m, wr[:]); err != nil {
+	if _, err = c.AdmitSearch(0, metadata(cfg, len(wire(root)), 45000), wire(root)); err == nil {
+		t.Fatal("SSDP entered the protected Wake reserve")
+	}
+	wakeMeta := func(dev int) (policy.Metadata, []byte) {
+		wr, _ := wol.BuildStandard(cfg.Devices[dev].WoL.MAC)
+		m := metadata(cfg, 102, 50000)
+		m.Role = policy.WakeIngress
+		m.Destination = notifyWakeDestination(cfg)
+		return m, wr[:]
+	}
+	m, wr := wakeMeta(0)
+	if _, err = c.AdmitWake(0, m, wr); err != nil {
+		t.Fatal(err)
+	}
+	// Saturated SSDP cannot exhaust the protected capacity.
+	w, err := c.NextWake(0)
+	if err != nil {
+		t.Fatal("SSDP saturation denied Wake", err)
+	}
+	var tx fakeTransport
+	tx.claim(t, c, 0, w)
+	complete(t, c, 0, w, SendOutcome{Kind: NotSent})
+	coordDrain(t, c, 0)
+	// A Wake-specific Full still terminates without retry. A valid plan cannot
+	// reach it from SSDP: inject it by removing the reserve and filling Q.
+	c.state.engine.state.wakeReserve = 0
+	var fill []SubscriberID
+	for i, st := range []string{root, other} {
+		if c.state.engine.state.workUsed() == len(c.state.records) {
+			break
+		}
+		a, err := c.AdmitSearch(0, metadata(cfg, len(wire(st)), 45000+i), wire(st))
+		if err != nil {
+			t.Fatal("fill", err)
+		}
+		fill = append(fill, a.Subscriber)
+	}
+	if c.state.engine.state.workUsed() != len(c.state.records) {
+		t.Fatal("Q not full")
+	}
+	m, wr = wakeMeta(1)
+	if _, err = c.AdmitWake(0, m, wr); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = c.NextWake(0); err == nil {
@@ -580,6 +620,11 @@ func TestCoordinatorWakeFullTerminatesAndCancellationDrains(t *testing.T) {
 	}
 	if err = c.CancelIntent(0, id); err != nil {
 		t.Fatal(err)
+	}
+	for _, sub := range fill {
+		if err = c.CancelSearch(0, sub); err != nil {
+			t.Fatal(err)
+		}
 	}
 	coordDrain(t, c, 0)
 	if c.state.engine.WakeStatistics().Sequences != 0 {
@@ -625,7 +670,8 @@ func TestCoordinatorNotifySubstitutionAndBindingFault(t *testing.T) {
 }
 
 func TestCoordinatorNotifyAdmissionOnOperationalFull(t *testing.T) {
-	cfg, _ := composed(t, 1, 1)
+	// Q 3 = one SSDP slot + two protected Wake slots.
+	cfg, _ := composed(t, 3, 1)
 	cfg.Limits.ResponsesPerDevice = config.Rate{PerSecond: 1, Burst: 1}
 	p, err := policy.Compile(cfg)
 	if err != nil {

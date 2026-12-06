@@ -506,11 +506,13 @@ func (s *pending) notifyStep() {
 			}
 			r.phase = notifyTerminal
 			n.open--
+			s.epoch++
 		}
 		if r.phase == notifyTerminal && s.ratePending(uint8(ratelimit.NotifyOutput), int32(i)) {
 			if err := s.rateApply(uint8(ratelimit.NotifyOutput), int32(i), r.serial, ratelimit.RevokedBeforeHandoff); err != nil {
 				return
 			}
+			s.epoch++
 		}
 		if !s.ratePending(uint8(ratelimit.NotifyOutput), int32(i)) && !r.unfinished() && !r.history(s.now, s.fault) {
 			if r.prev >= 0 {
@@ -527,6 +529,7 @@ func (s *pending) notifyStep() {
 			*r = notifyRecord{free: n.free}
 			n.free = int32(i)
 			n.used--
+			s.epoch++
 		}
 	}
 	n.cursor = (i + 1) % len(n.records)

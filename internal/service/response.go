@@ -83,6 +83,9 @@ type responseState struct {
 	reconciling                int
 	scanRevision               uint64
 	scanDeadline               Tick
+	// passMark is the epoch when the current pass started at phase 0, cursor
+	// 0; quiet is epoch+1 once a pass completed without any change (0: none).
+	passMark, quiet uint64
 }
 
 func (s *pending) newResponses() (*responseState, error) {
@@ -258,7 +261,7 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 		}
 	}
 	// Active decisions cannot wait for Q. An in-flight-only endpoint may hold.
-	workAvailable := s.workUsed() < s.params.SSDPQueue
+	workAvailable := s.ssdpWorkFree() > 0
 	for si := range as {
 		a := &as[si]
 		if a.sub != 0 && !workAvailable && eps[a.endpoint].ready > 0 {

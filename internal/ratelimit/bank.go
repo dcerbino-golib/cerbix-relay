@@ -2,6 +2,9 @@ package ratelimit
 
 import "math"
 
+// Catalog holds every bucket specification. OutputGlobal bounds SSDP output
+// (Search, Response and Notify); WakeOutput is a separate budget, aggregate
+// [0] and per device [1], that only Wake output charges and SSDP never does.
 type Catalog struct {
 	PreGlobal       [4]Spec
 	AdmissionGlobal [4]Spec
@@ -9,8 +12,22 @@ type Catalog struct {
 	Multicast       [2]Spec
 	Client          [5]Spec
 	Device          [6]Spec
+	WakeOutput      [2]Spec
 }
-type Limits struct{ Clients, Devices, Leases int }
+
+// Global buckets: 0-3 PreGlobal, 4-7 AdmissionGlobal, 8 OutputGlobal, 9-10
+// Multicast, 11 WakeOutput[0]. Device buckets: 0-5 Device, 6 WakeOutput[1].
+const (
+	globalBuckets = 12
+	deviceBuckets = 7
+	wakeGlobal    = 11
+	wakeDevice    = 6
+)
+
+// Limits sizes the bank. Protected ledger records are kept free for
+// WakeOutput: another kind is Full once it would leave fewer than
+// Protected-minus-Wake-held records free. Wake may use any record.
+type Limits struct{ Clients, Devices, Leases, Protected int }
 
 // Copies of Bank are aliases to ONE authoritative allocation. In particular,
 // copying *Bank cannot copy bucket balances, the serial or the fault latch.
@@ -92,7 +109,7 @@ type client struct {
 	leases, subs uint32
 	loose        uint32
 }
-type device struct{ buckets [6]Bucket }
+type device struct{ buckets [deviceBuckets]Bucket }
 type charge struct {
 	units   uint64
 	ref     uint32
@@ -136,32 +153,36 @@ type bank struct {
 	free        int32
 	fault       bool
 	corrections uint64
+	// used and wake count allocated ledger records (all, and WakeOutput).
+	used, wake, protected int32
 }
 type Usage struct{ Clients, SubscriberPins, LeasePins, Leases, Escrow, Quarantined int }
 
 func New(c Catalog, lim Limits) (*Bank, error) {
-	if lim.Clients < 1 || lim.Clients > 1024 || lim.Devices < 0 || lim.Devices > 64 || lim.Leases < 1 || lim.Leases > 128 {
+	if lim.Clients < 1 || lim.Clients > 1024 || lim.Devices < 0 || lim.Devices > 64 || lim.Leases < 1 || lim.Leases > 128 || lim.Protected < 0 || lim.Protected >= lim.Leases {
 		return nil, fail(Invalid)
 	}
-	specs := make([]Spec, 0, 22)
+	specs := make([]Spec, 0, 24)
 	specs = append(specs, c.PreGlobal[:]...)
 	specs = append(specs, c.AdmissionGlobal[:]...)
 	specs = append(specs, c.OutputGlobal)
 	specs = append(specs, c.Multicast[:]...)
+	specs = append(specs, c.WakeOutput[0])
 	specs = append(specs, c.Client[:]...)
 	specs = append(specs, c.Device[:]...)
+	specs = append(specs, c.WakeOutput[1])
 	for _, s := range specs {
 		if !valid(s) {
 			return nil, fail(Invalid)
 		}
 	}
-	s := &bank{pins: make([]subscriberPin, lim.Clients), cat: c, clients: make([]client, lim.Clients), devices: make([]device, lim.Devices), globals: make([]Bucket, 11), records: make([]record, lim.Leases)}
+	s := &bank{pins: make([]subscriberPin, lim.Clients), cat: c, clients: make([]client, lim.Clients), devices: make([]device, lim.Devices), globals: make([]Bucket, globalBuckets), records: make([]record, lim.Leases), protected: int32(lim.Protected)}
 	for i := range s.globals {
 		s.globals[i] = fresh(specs[i], 0)
 	}
 	for i := range s.devices {
 		for j := range s.devices[i].buckets {
-			s.devices[i].buckets[j] = fresh(c.Device[j], 0)
+			s.devices[i].buckets[j] = fresh(s.deviceSpec(j), 0)
 		}
 	}
 	for i := range s.records {
@@ -185,7 +206,7 @@ func (b *Bank) begin(now Tick, grant bool) (*bank, error) {
 	return s, nil
 }
 func (s *bank) spec(ref uint32) (*Bucket, Spec, bool) {
-	if ref < 11 {
+	if ref < globalBuckets {
 		var x Spec
 		switch {
 		case ref < 4:
@@ -194,23 +215,33 @@ func (s *bank) spec(ref uint32) (*Bucket, Spec, bool) {
 			x = s.cat.AdmissionGlobal[ref-4]
 		case ref == 8:
 			x = s.cat.OutputGlobal
+		case ref == wakeGlobal:
+			x = s.cat.WakeOutput[0]
 		default:
 			x = s.cat.Multicast[ref-9]
 		}
 		return &s.globals[ref], x, true
 	}
-	ref -= 11
-	if int(ref) < 6*len(s.devices) {
-		return &s.devices[ref/6].buckets[ref%6], s.cat.Device[ref%6], true
+	ref -= globalBuckets
+	if int(ref) < deviceBuckets*len(s.devices) {
+		return &s.devices[ref/deviceBuckets].buckets[ref%deviceBuckets], s.deviceSpec(int(ref % deviceBuckets)), true
 	}
-	ref -= uint32(6 * len(s.devices))
+	ref -= uint32(deviceBuckets * len(s.devices))
 	if int(ref) >= 5*len(s.clients) {
 		return nil, Spec{}, false
 	}
 	return &s.clients[ref/5].buckets[ref%5], s.cat.Client[ref%5], true
 }
-func (s *bank) cr(i, j int) uint32 { return uint32(11 + 6*len(s.devices) + i*5 + j) }
-func (s *bank) dr(i, j int) uint32 { return uint32(11 + i*6 + j) }
+func (s *bank) deviceSpec(j int) Spec {
+	if j == wakeDevice {
+		return s.cat.WakeOutput[1]
+	}
+	return s.cat.Device[j]
+}
+func (s *bank) cr(i, j int) uint32 {
+	return uint32(globalBuckets + deviceBuckets*len(s.devices) + i*5 + j)
+}
+func (s *bank) dr(i, j int) uint32 { return uint32(globalBuckets + i*deviceBuckets + j) }
 func (s *bank) clientRef(c ClientRef) (*client, bool) {
 	if c.owner != s || c.serial == 0 || c.slot < 0 || int(c.slot) >= len(s.clients) {
 		return nil, false
@@ -423,6 +454,13 @@ func (b *Bank) SpendAdmission(now Tick, in Admission) (ClientRef, Availability, 
 	return ClientRef{s, c.serial, int32(ci)}, a, nil
 }
 func (s *bank) output(out Output) ([3]charge, int, error) {
+	if out.Kind == WakeOutput {
+		// Wake never charges an SSDP output bucket, and SSDP never this one.
+		if out.Device < 0 || out.Device >= len(s.devices) {
+			return [3]charge{}, 0, fail(Reference)
+		}
+		return normalize([3]charge{{units: 1, ref: wakeGlobal}, {units: 1, ref: s.dr(out.Device, wakeDevice)}}, 2)
+	}
 	cs := [3]charge{{units: 1, ref: 8}}
 	n := 1
 	push := func(r uint32) { cs[n] = charge{units: 1, ref: r}; n++ }
@@ -435,7 +473,7 @@ func (s *bank) output(out Output) ([3]charge, int, error) {
 		}
 		push(s.cr(int(out.Client.slot), 4))
 		fallthrough
-	case NotifyOutput, WakeOutput:
+	case NotifyOutput:
 		if out.Device < 0 || out.Device >= len(s.devices) {
 			return cs, 0, fail(Reference)
 		}
@@ -476,7 +514,7 @@ func (b *Bank) Reserve(now Tick, out Output, end Tick) (Lease, Availability, err
 	if err != nil || a.Status != Ready {
 		return Lease{}, a, err
 	}
-	if s.free < 0 {
+	if s.free < 0 || (out.Kind != WakeOutput && s.used >= int32(len(s.records))-max(0, s.protected-s.wake)) {
 		return Lease{}, Availability{Status: Full}, nil
 	}
 	if s.next == math.MaxUint64 {
@@ -492,6 +530,10 @@ func (b *Bank) Reserve(now Tick, out Output, end Tick) (Lease, Availability, err
 	s.free = s.records[slot].free
 	s.next++
 	s.records[slot] = record{charges: cs, serial: s.next, created: now, end: end, count: uint8(n), kind: out.Kind, flags: escrow}
+	s.used++
+	if out.Kind == WakeOutput {
+		s.wake++
+	}
 	for i := 0; i < n; i++ {
 		v, _, _ := s.spec(cs[i].ref)
 		values[i].available -= cs[i].units * scale
@@ -677,7 +719,7 @@ func (b *Bank) Apply(now Tick, l Lease, f Fact) error {
 	}
 	if x.disposition != 0 && x.flags&escrow == 0 && x.flags&returned != 0 && x.flags&(started|fenced) != 0 {
 		if x.kind == ResponseOutput {
-			base := uint32(11 + 6*len(s.devices))
+			base := s.cr(0, 0)
 			for i := 0; i < int(x.count); i++ {
 				if x.charges[i].ref >= base {
 					s.clients[(x.charges[i].ref-base)/5].leases--
@@ -685,6 +727,10 @@ func (b *Bank) Apply(now Tick, l Lease, f Fact) error {
 				}
 			}
 		}
+		if r.kind == WakeOutput {
+			s.wake--
+		}
+		s.used--
 		*r = record{free: s.free}
 		s.free = l.slot
 	}

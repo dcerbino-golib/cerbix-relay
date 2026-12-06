@@ -17,6 +17,7 @@ type Progress struct {
 }
 
 func (s *pending) dirty() {
+	s.epoch++
 	if s.fault {
 		s.wakeArm()
 	}
@@ -66,10 +67,14 @@ func (s *pending) cleanupOne() {
 		if r.id == 0 {
 			return
 		}
+		was := r.state
 		if s.now >= r.end {
 			r.state = Expired
 		} else if s.fault {
 			r.state = Cancelled
+		}
+		if r.state != was {
+			s.epoch++
 		}
 		if r.count == 0 && r.responseRefs == 0 {
 			if s.rates != nil {
@@ -86,6 +91,7 @@ func (s *pending) cleanupOne() {
 			s.subs[i] = subscriber{free: s.freeSub}
 			s.freeSub = int32(i)
 			s.subsUsed--
+			s.epoch++
 		}
 	case 1:
 		r := &s.phys[i]
@@ -94,7 +100,8 @@ func (s *pending) cleanupOne() {
 		}
 		// Lack of children is known in O(1). The edge pass, not this step,
 		// handles parents whose children became invalid but are still linked.
-		wasReserved := r.state == Reserved
+		was, credit := r.state, r.credit
+		wasReserved := was == Reserved
 		if !terminal(r.state) {
 			if s.now >= r.deadline {
 				r.state = Expired
@@ -106,6 +113,9 @@ func (s *pending) cleanupOne() {
 			s.queued--
 		}
 		s.releaseWork(int32(i), r)
+		if r.state != was || r.credit != credit {
+			s.epoch++
+		}
 		if terminal(r.state) && r.count == 0 && !r.credit && !r.borrowed && (r.attempt == 0 || r.hasOutcome) {
 			if !s.rateRecycle(uint8(ratelimit.SearchOutput), int32(i)) {
 				return
@@ -113,6 +123,7 @@ func (s *pending) cleanupOne() {
 			s.phys[i] = physical{free: s.freePhys}
 			s.freePhys = int32(i)
 			s.physUsed--
+			s.epoch++
 		}
 	case 2:
 		x := &s.edges[i]
@@ -122,6 +133,7 @@ func (s *pending) cleanupOne() {
 		p := &s.phys[x.phys]
 		if !s.liveEdge(int32(i)) || terminal(p.state) || s.now >= p.deadline {
 			s.unlink(int32(i))
+			s.epoch++
 		}
 	}
 }
@@ -133,13 +145,13 @@ func (e Engine) Advance(now Tick) (Progress, error) {
 }
 
 func (e Engine) advanceBudget(now Tick, budget int) (Progress, error) {
-	s, err := e.begin(now)
+	s, err := e.observe(now)
 	if err != nil {
 		return Progress{}, err
 	}
 	n := 0
 	for n < budget {
-		legacy := s.sweep > 0 || (s.responses != nil && s.responses.sweep > 0)
+		legacy := s.legacyRunnable() || s.responseRunnable()
 		notify := s.notify != nil && s.notify.sweep > 0
 		wake := (s.wake != nil && s.wake.remaining > 0) || s.cleanupCtl&wakeNotice != 0
 		chosen := -1
@@ -170,10 +182,13 @@ func (e Engine) advanceBudget(now Tick, budget int) (Progress, error) {
 
 // legacyStep preserves a separate C.2/C.3 turn; Notify steps never change it.
 func (s *pending) legacyStep() {
-	if s.responses != nil && s.responses.sweep > 0 && (s.sweep == 0 || s.legacyTurn) {
+	if s.responseRunnable() && (!s.legacyRunnable() || s.legacyTurn) {
 		s.responseStep()
 		s.legacyTurn = false
 		return
+	}
+	if s.epoch != s.legacyMark {
+		s.legacyMark, s.legacyCalm = s.epoch, 0
 	}
 	limits := [3]int{len(s.subs), len(s.phys), len(s.edges)}
 	// At most three phase transitions (including the possibly empty edge slab).
@@ -185,6 +200,27 @@ func (s *pending) legacyStep() {
 	s.cursor++
 	s.sweep--
 	s.legacyTurn = true
+	if s.epoch == s.legacyMark {
+		s.legacyCalm++
+	} else {
+		s.legacyMark, s.legacyCalm = s.epoch, 0
+	}
+}
+
+// legacyRunnable is false once the last P+P+E consecutive legacy primitives,
+// one visit per slot of the ring, changed nothing and nothing changed since:
+// every further primitive would be a no-op until the next epoch. The sweep
+// allowance remains the worst-case bound; a fixed point only ends it early.
+func (s *pending) legacyRunnable() bool {
+	return s.sweep > 0 && (s.fullAllowance || !(s.legacyMark == s.epoch && s.legacyCalm >= len(s.subs)+len(s.phys)+len(s.edges)))
+}
+
+// responseRunnable is false once one complete Response pass (phase 0 through
+// 4, including grants and reconciliations) changed nothing and nothing has
+// changed since (see responseStep).
+func (s *pending) responseRunnable() bool {
+	r := s.responses
+	return r != nil && r.sweep > 0 && (s.fullAllowance || r.quiet != s.epoch+1)
 }
 
 func (s *pending) progress(steps int) Progress {
@@ -193,7 +229,7 @@ func (s *pending) progress(steps int) Progress {
 	if s.notify != nil {
 		nr, nb = s.notify.sweep > 0, s.notify.pins > 0
 	}
-	return Progress{Steps: steps, Runnable: s.sweep > 0 || rr || nr || ((s.wake != nil && s.wake.remaining > 0) || s.cleanupCtl&wakeNotice != 0), BlockedTX: (s.rates != nil && s.rates.blocked > 0) || s.tx > 0 || s.unresolved > 0 || rb || nb || (s.wake != nil && s.wake.blocked > 0), AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready, WakeWork: s.cleanupCtl&wakeWork != 0}
+	return Progress{Steps: steps, Runnable: s.legacyRunnable() || rr || nr || ((s.wake != nil && s.wake.remaining > 0) || s.cleanupCtl&wakeNotice != 0), BlockedTX: (s.rates != nil && s.rates.blocked > 0) || s.tx > 0 || s.unresolved > 0 || rb || nb || (s.wake != nil && s.wake.blocked > 0), AwaitingOutcome: s.unresolved > 0, QueuedWork: s.queued > 0, ResponseWork: ready, WakeWork: s.cleanupCtl&wakeWork != 0}
 }
 
 // WakeView is a read-only scheduling snapshot at the last observed Tick. A

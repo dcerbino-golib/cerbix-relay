@@ -175,7 +175,7 @@ when all cross-field relations hold. Units are counts unless specified.
 | `limits.response_packets_per_request` | 64 | packets/request |
 | `limits.response_bytes_per_request` | 65536 | bytes/request; ≥ssdp_datagram_bytes |
 | `limits.dedup_entries` | 4096 | entries |
-| `limits.ssdp_queue` | 128 | queued work items |
+| `limits.ssdp_queue` | 128 | queued work items; >min(wol_queue, len(devices)) when SSDP and WoL are both enabled |
 | `limits.wol_queue` | 64 | queued work items |
 | `limits.search_per_client.per_second` | 5 | events/second; ≤search_global.per_second |
 | `limits.search_per_client.burst` | 10 | events; ≤search_global.burst |
@@ -192,7 +192,19 @@ individual defaults, then cross-field checks apply; reducing only a global value
 may therefore require explicitly reducing its per-client/device counterpart.
 There is no burst≥per_second relation because their units differ. No new fields
 for WoL/NOTIFY/egress global and per-source budgets exist; those remain M2 work.
-No shutdown timeout field is defined yet. None of these limits activates runtime
+No shutdown timeout field is defined yet.
+
+**Wake isolation (M3.4-F2, [ADR-0010](adr/ADR-0010-cleanup-convergence-wake-isolation.md)).**
+`limits.ssdp_queue` is shared by SSDP and Wake work, registry records and rate
+leases. With WoL enabled, `min(wol_queue, len(devices), ssdp_queue−1)` slots are
+reserved for Wake; SSDP can use the rest and live SSDP work is never evicted.
+With SSDP and WoL both enabled, `ssdp_queue ≤ min(wol_queue, len(devices))` is
+rejected with `relation $.limits.ssdp_queue`; no protocol is silently disabled.
+Wake frames never consume `responses_global`. Their budget is derived, with no
+new JSON field: per device `ceil(send_count·1000/cooldown_ms)` frames/s (at least
+1) with burst `send_count`; aggregate = per device × `min(wol_queue, len(devices))`
+(at most 2/s and burst 3 per device, 128/s and burst 192 overall). Process egress
+is therefore bounded by `responses_global` plus that Wake aggregate. None of these limits activates runtime
 enforcement by itself. Small SSDP limits can be formally valid but infeasible.
 
 ## Examples and failure boundaries

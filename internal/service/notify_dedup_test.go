@@ -424,7 +424,7 @@ func TestNotifyLayoutsResourcesAndIdle(t *testing.T) {
 	v, err := e.Resources()
 	mustNotify(t, err)
 	if v.Capacity.WakeSlabs != 8 || v.Capacity.WakeControl != 0 ||
-		v.Capacity.ScopedResident != 39980840 || v.Capacity.ScratchUpper != 5058560 {
+		v.Capacity.ScopedResident != 39980856 || v.Capacity.ScratchUpper != 5058560 {
 		t.Fatal(v.Capacity)
 	}
 	if 8606720+4096 != 8610816 || (8610816+31)/32 != 269088 {

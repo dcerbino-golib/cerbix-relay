@@ -10,7 +10,9 @@ datagram transport, M3.2 an internal runtime event loop connecting it to the
 Coordinator, and M3.3 a first `cerbix-relay` executable. M3.4 ran the executable
 against real packets in a disposable Linux namespace and measured a known load
 limitation (owner loop CPU saturation under SSDP Response fanout; see
-[testing](docs/testing.md#executable-integration-and-load-m34)). It is not
+[testing](docs/testing.md#executable-integration-and-load-m34)); M3.4-F and the
+proposed M3.4-F2 ([ADR-0010](docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md))
+remediate cleanup cost and isolate Wake from SSDP saturation). It is not
 production ready: there is no installation procedure, systemd unit, firewall
 integration or published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
@@ -224,7 +226,7 @@ model is M4.
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
-| M3 | Linux transport and integration | In progress; M3.1–M3.3 accepted. M3.4 executable integration and quality gate executed; M3.4-F cleanup remediation measured (see docs/testing.md); technical closure pending the owner's decision on the remaining load and Wake limitations |
+| M3 | Linux transport and integration | In progress; M3.1–M3.3 accepted. M3.4 executable integration and quality gate executed; M3.4-F cleanup remediation measured; M3.4-F2 fixed-point cleanup and Wake isolation implemented and measured (see docs/testing.md), pending owner acceptance; technical closure pending the owner's decision |
 | M4 | Privileges, isolation, firewall documentation, deployment | Not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 

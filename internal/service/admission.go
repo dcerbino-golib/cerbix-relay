@@ -169,7 +169,7 @@ func (e Engine) AdmitSearch(now Tick, meta policy.Metadata, raw []byte) (Admissi
 		}
 	}
 	if s.subsUsed >= len(s.subs) || perIP >= s.params.PendingPerClient || newPhysical > len(s.phys)-s.physUsed ||
-		len(proofs) > len(s.edges)-s.edgesUsed || newPhysical > s.params.SSDPQueue-s.workUsed() {
+		len(proofs) > len(s.edges)-s.edgesUsed || newPhysical > s.ssdpWorkFree() {
 		return Admission{}, fail(Full)
 	}
 	if uint64(1+newPhysical) > math.MaxUint64-s.next {

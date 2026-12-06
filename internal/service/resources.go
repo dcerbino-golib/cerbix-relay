@@ -89,7 +89,7 @@ func capacityBreakdown(p policy.CorrelationParameters) (CapacityBreakdown, error
 	if err != nil {
 		return CapacityBreakdown{}, err
 	}
-	v.ResponseSlabs, err = byteTerms([2]int{1, 344}, [2]int{r, 144}, [2]int{rp, 112}, [2]int{p.SSDPQueue, 688}, [2]int{rm, 16}, [2]int{p.Devices, 18})
+	v.ResponseSlabs, err = byteTerms([2]int{1, 360}, [2]int{r, 144}, [2]int{rp, 112}, [2]int{p.SSDPQueue, 688}, [2]int{rm, 16}, [2]int{p.Devices, 18})
 	if err != nil {
 		return CapacityBreakdown{}, err
 	}
@@ -257,7 +257,7 @@ func rateCapacity(p, d, q, e int) (RateCapacity, error) {
 		dst   *int
 		terms [][2]int
 	}{
-		{&v.ClientDevice, [][2]int{{p, 144}, {d, 144}}}, {&v.Globals, [][2]int{{11, 24}}}, {&v.LedgerBinding, [][2]int{{q, 128}}},
+		{&v.ClientDevice, [][2]int{{p, 144}, {d, 168}}}, {&v.Globals, [][2]int{{12, 24}}}, {&v.LedgerBinding, [][2]int{{q, 128}}},
 		{&v.SubscriberPins, [][2]int{{p, 16}}}, {&v.Indices, [][2]int{{p, 4}, {q, 4}, {e, 4}}}, {&v.Root, [][2]int{{1, 1024}}}}
 	for _, f := range fields {
 		*f.dst, err = byteTerms(f.terms...)

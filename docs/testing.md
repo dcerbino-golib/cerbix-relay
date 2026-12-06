@@ -192,6 +192,32 @@ Remaining measured limits:
 - Wake is not reliable under SSDP load. Wake egress shares the per-device and global Response output buckets, so Response fanout of the same device can deny it. A full shared registry (`ssdp_queue`) terminates a due Wake sequence. With the fix, 5/7 Wakes sent frames at 5 Search/s and 2/7 at 40 Search/s.
 - The load harness may observe the transient per-datagram origin-probe socket as an extra descriptor.
 
+**M3.4-F2 (proposed, [ADR-0010](adr/ADR-0010-cleanup-convergence-wake-isolation.md); same harness binary, container and Go 1.27.4 for both executables; Docker Desktop on Apple silicon, not Raspberry Pi).** Cleanup now stops at a verified fixed point. `internal/service/cleanup_convergence_test.go` compares it against the full-allowance reference model: the observable state is identical after every drain, and work is 3.3× lower over 12 seeds. A confirming drain costs at most two passes (7,555 sparse / 11,213 dense steps, against 53,776 / 83,040 allowance). Wake has a dedicated output budget and protected `ssdp_queue` slots (`wake_isolation_test.go`).
+
+The load harness now checks descriptors at a quiescent point. Injection is paused, and the descriptor set (fd and target) must be stable and equal to the pre-load baseline. A transient origin-probe socket is therefore not counted as a leak. The harness can also omit the burst (`CERBIX_RELAY_LOAD_NOBURST=1`) and saturate SSDP (`CERBIX_RELAY_LOAD_SSDP_BUDGET_MIN=1`, `CERBIX_RELAY_LOAD_SSDP_QUEUE=n`).
+
+Results at `pending_total` 1024, mean of three runs where repeated, before → after:
+- CPU:
+  - idle: 0.6% → 0.7%;
+  - about 1 Search/s: 2.2% → 1.4%;
+  - about 5 Search/s: 11.9% → 5.0%;
+  - about 40 Search/s: 61.8% → 24.9% with the burst, 45.5% → 21.1% without it.
+- Cleanup primitives per 10 s run (instrumented diagnostic copies):
+  - about 1 Search/s: 3.79 M → 1.21 M;
+  - about 5 Search/s: 41.2 M → 11.2 M;
+  - about 40 Search/s: 309 M → 69.4 M.
+- Complete Wake sequences of 7 eligible (the eighth is cancelled by the SIGTERM under load):
+  - about 5 Search/s: 5 → 7;
+  - about 40 Search/s: 1 → 7;
+  - with `responses_global` 1/1: 0 → 7;
+  - with `ssdp_queue` 3: 0 → 7.
+- Descriptors: 13 → 13 at quiescence in every run.
+
+Remaining measured limits:
+- CPU still grows with the event rate, because each dirty event still costs up to two passes.
+- At about 40 Search/s, about 4% fewer Searches were relayed (187 vs 195). Client Responses were unchanged.
+- The kernel drops most of the 12,000-datagram burst in both versions (F3, M4).
+
 ## Future verification
 
 Stateful components need fake clocks, cancellation and bounded queues/timers.
