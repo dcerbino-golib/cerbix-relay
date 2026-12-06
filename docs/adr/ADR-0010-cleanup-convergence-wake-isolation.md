@@ -1,6 +1,6 @@
 # ADR-0010: Cleanup convergence and Wake resource isolation
 
-Status: Proposed; implemented in the working tree (M3.4-F2), pending owner acceptance.
+Status: Accepted by the owner (M3.4-F2, commit 53e908a); M3 technically closed.
 Date: 2026-12-06
 
 ## Context
@@ -61,7 +61,8 @@ remain finite and non-retrying.
 - Wake is isolated from SSDP output and registry saturation; SSDP loses up to
   `wake_reserve` slots of concurrency when SSDP+WoL are both enabled.
 - Configurations with SSDP+WoL and a small `ssdp_queue` that were accepted before
-  can now be rejected; this is a deliberate, documented compatibility change.
+  are now rejected. The owner accepted this compatibility change; the schema
+  version and defaults are unchanged and no protocol is silently disabled.
 - Resource envelope grows by 16 B per response state and by the extra buckets
   (1560 B at 64 devices); the global allowances are unchanged.
 - Correlation, transport, firewall and Raspberry Pi performance claims are

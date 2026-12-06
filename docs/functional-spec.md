@@ -2,7 +2,7 @@
 
 Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
 policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
-the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (proposed, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md); M3 is not formally closed. Operational integration and device validation below remain
+the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (accepted, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md). M3 is complete and accepted; M4 (security and deployment) is next. Operational integration and device validation below remain
 future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
 
 ## Implementation map
@@ -612,8 +612,8 @@ Details and resource bounds are in the [runtime contract](../internal/relay/READ
 
 ## M3.4-F2 cleanup convergence and Wake isolation
 
-Proposed in [ADR-0010](adr/ADR-0010-cleanup-convergence-wake-isolation.md); pending
-owner acceptance. Configuration effects are in [configuration](configuration.md#limits-and-rates).
+Accepted in [ADR-0010](adr/ADR-0010-cleanup-convergence-wake-isolation.md), including
+the mixed-protocol `ssdp_queue` compatibility change. Configuration effects are in [configuration](configuration.md#limits-and-rates).
 
 - **Fixed point.** Every reconciliation-enabling mutation bumps a private epoch;
   `Advance` only observes. The legacy ring is dormant after P+P+E consecutive

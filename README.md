@@ -5,15 +5,15 @@ Selective application-level SSDP and Wake-on-LAN relay between VLANs, written in
 **Early development: pure protocol, configuration, static policy and SSDP
 correlation, NOTIFY deduplication, temporal accounting and a pure Wake-on-LAN
 scheduler are composed by a bounded pure service coordinator; M2 is complete in
-the pure model and accepted by the owner (checkpoint D). M3.1 adds a Linux UDP
-datagram transport, M3.2 an internal runtime event loop connecting it to the
-Coordinator, and M3.3 a first `cerbix-relay` executable. M3.4 ran the executable
-against real packets in a disposable Linux namespace and measured a known load
-limitation (owner loop CPU saturation under SSDP Response fanout; see
-[testing](docs/testing.md#executable-integration-and-load-m34)); M3.4-F and the
-proposed M3.4-F2 ([ADR-0010](docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md))
-remediate cleanup cost and isolate Wake from SSDP saturation). It is not
-production ready: there is no installation procedure, systemd unit, firewall
+the pure model and accepted by the owner (checkpoint D). M3 is complete and accepted by
+the owner: M3.1 Linux UDP datagram transport, M3.2 runtime event loop connected to
+the Coordinator, M3.3 the `cerbix-relay` executable, M3.4 executable integration,
+lifecycle and privilege verification in a disposable Linux namespace, and the
+M3.4-F/M3.4-F2 load remediations ([ADR-0010](docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md):
+fixed-point cleanup, isolated Wake budget and capacity; see
+[testing](docs/testing.md#executable-integration-and-load-m34)). M4 (security and
+deployment) is next. It is not production ready and has not been measured on a
+Raspberry Pi: there is no installation procedure, systemd unit, firewall
 integration or published release.** The first proposed release is v0.1.0, using
 Semantic Versioning.
 
@@ -216,7 +216,7 @@ model is M4.
 - [SSDP validation](docs/ssdp-validation.md): syntax, semantic matrix and URL subset.
 - [WoL validation](docs/wol-validation.md): payload formats and API boundaries.
 - [Static preflight](docs/preflight.md): capabilities, coverage and gate.
-- [Architecture decisions](docs/adr/ADR-0001-go-platforms.md), including [preflight ADR](docs/adr/ADR-0009-semantic-preflight.md).
+- [Architecture decisions](docs/adr/ADR-0001-go-platforms.md), including [preflight ADR](docs/adr/ADR-0009-semantic-preflight.md) and [cleanup convergence and Wake isolation ADR](docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md).
 - [Contributor and agent instructions](AGENTS.md).
 
 ## Roadmap
@@ -226,13 +226,13 @@ model is M4.
 | M0 | Bootstrap, documentation, Go module | Completed |
 | M1 | JSON, WoL/SSDP codecs and validators, static preflight, quality gates | Completed; final quality gate passed |
 | M2 | Correlation, conjunctive policy, rate limiting, WoL scheduler | Completed (M2.1–M2.7); accepted, checkpoint D applied |
-| M3 | Linux transport and integration | In progress; M3.1–M3.3 accepted. M3.4 executable integration and quality gate executed; M3.4-F cleanup remediation measured; M3.4-F2 fixed-point cleanup and Wake isolation implemented and measured (see docs/testing.md), pending owner acceptance; technical closure pending the owner's decision |
-| M4 | Privileges, isolation, firewall documentation, deployment | Not started |
+| M3 | Linux transport and integration | Completed (M3.1–M3.4, M3.4-F, M3.4-F2); accepted by the owner. Verified in Linux ARM64 containers, not on Raspberry Pi |
+| M4 | Security and deployment: non-root identity, capabilities, systemd, fail-closed firewall, interface lifecycle | Next milestone; not started |
 | M5 | Authorized Raspberry Pi/device trials and proposed v0.1.0 | Not started |
 
 Go 1.26.0 is the verified minimum for the current pure components. The M2.7
 overall gate remediated M27-F1 and M27-F3; M3 transport obligations T1–T9 are in
-the [functional specification](docs/functional-spec.md#m27-final-m2-gate-and-m3-transport-obligations). There is no production-ready relay; Linux ARM64 execution and hardware validation remain pending.
+the [functional specification](docs/functional-spec.md#m27-final-m2-gate-and-m3-transport-obligations). There is no production-ready relay; Linux ARM64 execution is verified only in disposable containers, and hardware validation remains pending (M5).
 M2.6 implements single-owner service composition with a Q-bounded registry and
 ClaimOnce. The coordinator privately authenticates native work, ledger, exact
 wire and endpoint; mutable Offer backing is not exposed. Started/outcome/return/

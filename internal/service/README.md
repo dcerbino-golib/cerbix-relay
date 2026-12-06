@@ -412,8 +412,8 @@ No worker, socket, timer, operational AttemptStarted or scheduler is
 implemented here; the pure limiter is described below. The pure M2.3
 implementation is committed as
 `ea881e2be3582545ea7e6c178afbd68e63624e53`, independently reviewed and closed.
-M2 remains in progress; M2.4 is complete in the pure model and the next phase is
-M2.5 Scheduler WoL. M2.5/M2.6/M2.7 have not started; checkpoint D is not proposed.
+(Historical M2.4 status. M2 was later completed, M2.5–M2.7 included, and recorded
+in checkpoint D; M3 is also complete.)
 
 The full `NotifyReservation` and its Endpoint are immediate call results, not
 objects for an unbounded retained job history. The future binder may retain only
@@ -890,8 +890,7 @@ traffic, reconcile and exit non-zero. No other service contract changed.
 
 ## M3.4-F2: cleanup fixed point and Wake isolation
 
-Proposed in [ADR-0010](../../docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md);
-pending owner acceptance.
+Accepted in [ADR-0010](../../docs/adr/ADR-0010-cleanup-convergence-wake-isolation.md).
 
 **Epoch.** `pending.epoch` is bumped by every public operation (`begin`), by
 `dirty()`, by every mutating cleanup primitive (state, credit, free, unlink,

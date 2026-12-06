@@ -175,7 +175,7 @@ docker run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW \
 
 It reports CPU, RSS, descriptors, Wake latency and shutdown latency.
 
-**Known limitation measured in M3.4 (Docker Desktop on Apple silicon, not Raspberry Pi).** The Coordinator's cleanup sweeps are proportional to configured capacity (`limits.pending_total` and the Response slabs derived from it), not to occupancy. The owner drains them synchronously at a fixed Tick. While draining, it reads no ingress, and the kernel drops datagrams, Wake included. With the default limits:
+**Known limitation measured in M3.4 (Docker Desktop on Apple silicon, not Raspberry Pi; historical, remediated by M3.4-F and M3.4-F2 below).** The Coordinator's cleanup sweeps are proportional to configured capacity (`limits.pending_total` and the Response slabs derived from it), not to occupancy. The owner drains them synchronously at a fixed Tick. While draining, it reads no ingress, and the kernel drops datagrams, Wake included. With the default limits:
 - about 1 valid Search/s already costs about a third of a core;
 - 5 Search/s saturates a core and most Wakes are lost.
 
@@ -187,12 +187,12 @@ With `pending_total` 64, the same workload stays well below one core, but Wakes 
 - about 5 Search/s: 97% → 12%, with 50 of 50 Searches relayed;
 - about 40 Search/s: 100% → 62%, with about 193 relayed instead of 18.
 
-Remaining measured limits:
+Remaining measured limits after M3.4-F (historical; the first two are addressed by M3.4-F2, the third by the quiescent descriptor check):
 - Each dirty event still runs the full cleanup allowance, which includes fixed terms in the Response slab and queue sizes.
 - Wake is not reliable under SSDP load. Wake egress shares the per-device and global Response output buckets, so Response fanout of the same device can deny it. A full shared registry (`ssdp_queue`) terminates a due Wake sequence. With the fix, 5/7 Wakes sent frames at 5 Search/s and 2/7 at 40 Search/s.
 - The load harness may observe the transient per-datagram origin-probe socket as an extra descriptor.
 
-**M3.4-F2 (proposed, [ADR-0010](adr/ADR-0010-cleanup-convergence-wake-isolation.md); same harness binary, container and Go 1.27.4 for both executables; Docker Desktop on Apple silicon, not Raspberry Pi).** Cleanup now stops at a verified fixed point. `internal/service/cleanup_convergence_test.go` compares it against the full-allowance reference model: the observable state is identical after every drain, and work is 3.3× lower over 12 seeds. A confirming drain costs at most two passes (7,555 sparse / 11,213 dense steps, against 53,776 / 83,040 allowance). Wake has a dedicated output budget and protected `ssdp_queue` slots (`wake_isolation_test.go`).
+**M3.4-F2 (accepted, [ADR-0010](adr/ADR-0010-cleanup-convergence-wake-isolation.md); same harness binary, container and Go 1.27.4 for both executables; Docker Desktop on Apple silicon, not Raspberry Pi).** Cleanup now stops at a verified fixed point. `internal/service/cleanup_convergence_test.go` compares it against the full-allowance reference model: the observable state is identical after every drain, and work is 3.3× lower over 12 seeds. A confirming drain costs at most two passes (7,555 sparse / 11,213 dense steps, against 53,776 / 83,040 allowance). Wake has a dedicated output budget and protected `ssdp_queue` slots (`wake_isolation_test.go`).
 
 The load harness now checks descriptors at a quiescent point. Injection is paused, and the descriptor set (fd and target) must be stable and equal to the pre-load baseline. A transient origin-probe socket is therefore not counted as a leak. The harness can also omit the burst (`CERBIX_RELAY_LOAD_NOBURST=1`) and saturate SSDP (`CERBIX_RELAY_LOAD_SSDP_BUDGET_MIN=1`, `CERBIX_RELAY_LOAD_SSDP_QUEUE=n`).
 
