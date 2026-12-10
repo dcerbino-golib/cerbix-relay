@@ -231,7 +231,7 @@ func (e Engine) NextDelivery(now Tick, available policy.Cost) (DeliveryCandidate
 	ev, err := s.plan.ReevaluateResponse(b.origin)
 	if err != nil {
 		closeDecision()
-		return DeliveryCandidate{}, fail(Denied)
+		return DeliveryCandidate{}, fail(EgressDenied)
 	}
 	var parts [8]policy.PreparedMessage
 	var lengths [8]int
@@ -301,7 +301,7 @@ func (e Engine) NextDelivery(now Tick, available policy.Cost) (DeliveryCandidate
 	dg, err := s.plan.ComposeSSDP(selected)
 	if err != nil {
 		closeDecision()
-		return DeliveryCandidate{}, fail(Denied)
+		return DeliveryCandidate{}, fail(EgressDenied)
 	}
 	cost := dg.Cost()
 	if available.Datagrams < cost.Datagrams || available.Messages < cost.Messages || available.Bytes < cost.Bytes {

@@ -152,6 +152,24 @@ product, exact UPnP/1.0 or UPnP/1.1 or UPnP/2.0, then a product/version. Further
 HTTP products/comments are permitted. These are untrusted declarations, not
 vendor/OS/device authentication.
 
+The configured `lg-thinq` profile additionally accepts exactly these complete
+SERVER values (after outer SP/HTAB trimming), in Response and NOTIFY contexts:
+
+- `WebOS/4.0.0 UPnP/1.0`
+- `WebOS/4.1.0 UPnP/1.0`
+- `Linux/i686 UPnP/1,0 DLNADOC/1.50 LGE WebOS TV/Version 0.9`
+
+These declarations were reproduced from private interoperability evidence;
+public regression datagrams are independently constructed with synthetic
+identifiers. The first two omit the third product; the third has a legacy comma
+version. They are interpreted as untrusted UPnP 1.0 declarations and preserved
+byte-for-byte as header values on egress. This finite exception does not apply
+to USER-AGENT, arbitrary versions, added products, malformed framing, or the
+`strict` profile. All required headers, USN relations, selectors, same-device
+LOCATION rules, correlation, budgets and transport isolation still apply.
+No real-device success is implied by the local reproduction.
+
+
 Search USER-AGENT accepts bounded general HTTP syntax: product followed by zero
 or more SP/HTAB-separated products/comments; product=token optionally /token.
 Comments must follow an initial product, balance parentheses with depth≤4 and

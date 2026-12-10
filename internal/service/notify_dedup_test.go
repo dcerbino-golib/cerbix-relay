@@ -190,7 +190,7 @@ func TestNotifyGoldenKeyAndBoundary(t *testing.T) {
 		bad := notifyMeta(c, notifyRaw(""), 0, 1900)
 		change(&bad)
 		_, err = e.ReserveNotify(0, bad, notifyRaw(""))
-		codeNotify(t, err, Denied)
+		codeNotify(t, err, MetadataDenied)
 	}
 	_, other := notifyFixture(t, 8, 8)
 	codeNotify(t, other.DispatchNotify(0, r.Lease), Reference)
@@ -483,7 +483,11 @@ func TestNotifyNegativeOverflowAndDisabled(t *testing.T) {
 		e, err = New(p)
 		mustNotify(t, err)
 		_, err = e.ReserveNotify(0, notifyMeta(c, raw, 0, 1), raw)
-		codeNotify(t, err, Denied)
+		if disabled {
+			codeNotify(t, err, Denied)
+		} else {
+			codeNotify(t, err, PolicyDenied)
+		}
 		if e.state.notify != nil {
 			t.Fatal("disabled allocated")
 		}
@@ -500,7 +504,7 @@ func TestNotifyNegativeOverflowAndDisabled(t *testing.T) {
 	c, e = notifyFixture(t, 4, 4)
 	bad := bytes.Repeat(raw, 2)
 	_, err = e.ReserveNotify(0, notifyMeta(c, bad, 0, 1), bad)
-	codeNotify(t, err, Denied)
+	codeNotify(t, err, ParseDenied)
 	if e.state.notify != nil {
 		t.Fatal("framing allocated")
 	}

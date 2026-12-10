@@ -156,15 +156,15 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 		return ResponseAdmission{}, err
 	}
 	if meta.Role != policy.QueryIngress || len(raw) > s.params.DatagramBytes {
-		return ResponseAdmission{}, fail(Denied)
+		return ResponseAdmission{}, fail(MetadataDenied)
 	}
 	ev, err := s.plan.EvaluateSSDP(meta, raw)
 	if err != nil {
-		return ResponseAdmission{}, fail(Denied)
+		return ResponseAdmission{}, policyFailure(err)
 	}
 	cs := ev.Candidates()
 	if len(cs) == 0 {
-		return ResponseAdmission{}, fail(Denied)
+		return ResponseAdmission{}, evaluationFailure(ev)
 	}
 	if _, err = s.rateSemantic(scope, r.ResponseAdmission, len(cs)); err != nil {
 		return ResponseAdmission{}, err
@@ -174,14 +174,14 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 	for _, c := range cs {
 		proof, err := s.plan.ProveCorrelation(c)
 		if err != nil {
-			return ResponseAdmission{}, fail(Denied)
+			return ResponseAdmission{}, fail(CorrelationDenied)
 		}
 		if b.origin == (policy.IngressRef{}) {
 			b.origin = proof.IngressRef()
 			b.device = proof.Device()
 		}
 		if proof.IngressRef() != b.origin || proof.Device() != b.device {
-			return ResponseAdmission{}, fail(Denied)
+			return ResponseAdmission{}, fail(CorrelationDenied)
 		}
 		proofs[proof.MessageIndex()] = proof
 	}
@@ -216,7 +216,7 @@ func (e Engine) ObserveResponse(now Tick, meta policy.Metadata, raw []byte) (Res
 		}
 	}
 	if len(addresses) == 0 {
-		return ResponseAdmission{}, fail(Denied)
+		return ResponseAdmission{}, fail(CorrelationDenied)
 	}
 	slices.SortFunc(addresses, func(a, b netip.AddrPort) int { return a.Compare(b) })
 	addresses = slices.Compact(addresses)

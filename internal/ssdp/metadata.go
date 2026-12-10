@@ -128,3 +128,17 @@ func cacheAge(s string) (uint32, bool) {
 	}
 	return decimal(ows(value), maxSemanticInteger, false)
 }
+
+// lgServerRevision recognizes only the legacy SERVER declarations reproduced
+// from LG interoperability evidence. This is a configured compatibility rule,
+// never device authentication. Keep the original value for egress; do not repair
+// arbitrary malformed declarations or apply this exception to USER-AGENT.
+func lgServerRevision(s string) (Revision, bool) {
+	switch s {
+	case "WebOS/4.0.0 UPnP/1.0", "WebOS/4.1.0 UPnP/1.0",
+		"Linux/i686 UPnP/1,0 DLNADOC/1.50 LGE WebOS TV/Version 0.9":
+		return UPnP10, true
+	default:
+		return Unspecified, false
+	}
+}

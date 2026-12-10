@@ -111,20 +111,20 @@ func notifyBuckets(entries int) int {
 // notifyPrepare is the closed raw/metadata boundary. No key, device ordinal,
 // prepared representation or recipient supplied by the caller is trusted.
 func (s *pending) notifyPrepare(meta policy.Metadata, raw []byte) (notifyKey, []byte, policy.Endpoint, error) {
-	bad := func() (notifyKey, []byte, policy.Endpoint, error) {
-		return notifyKey{}, nil, policy.Endpoint{}, fail(Denied)
+	bad := func(err error) (notifyKey, []byte, policy.Endpoint, error) {
+		return notifyKey{}, nil, policy.Endpoint{}, err
 	}
 	if meta.Role != policy.NotifyIngress || len(raw) > s.params.DatagramBytes {
-		return bad()
+		return bad(fail(MetadataDenied))
 	}
 	ev, err := s.plan.EvaluateSSDP(meta, raw)
 	if err != nil {
-		return bad()
+		return bad(policyFailure(err))
 	}
 	cs := ev.Candidates()
 	// NOTIFY framing is a single message; device IPv4 addresses are unique.
 	if len(cs) != 1 || cs[0].Semantic().Kind() != ssdp.Notify {
-		return bad()
+		return bad(evaluationFailure(ev))
 	}
 	c := cs[0]
 	device := -1
@@ -135,24 +135,24 @@ func (s *pending) notifyPrepare(meta policy.Metadata, raw []byte) (notifyKey, []
 		}
 	}
 	if device < 0 || device > 63 {
-		return bad()
+		return bad(fail(EgressDenied))
 	}
 	part, err := s.plan.PrepareSSDP(c)
 	if err != nil {
-		return bad()
+		return bad(fail(EgressDenied))
 	}
 	dg, err := s.plan.ComposeSSDP([]policy.PreparedMessage{part})
 	if err != nil {
-		return bad()
+		return bad(fail(EgressDenied))
 	}
 	ep := dg.Endpoint()
 	// All binding fields originate in the same Plan, after complete D2 checks.
 	if ep.Side != policy.ClientSide || ep.Interface == "" || !ep.SourceIP.Is4() || ep.SourcePort != 1900 || ep.EphemeralSource || !ep.Destination.Addr().Is4() || ep.Destination.Port() == 0 || ep.MulticastTTL < 1 {
-		return bad()
+		return bad(fail(EgressDenied))
 	}
 	wire := dg.Payload()
 	if len(wire) == 0 || len(wire) > 8192 {
-		return bad()
+		return bad(fail(EgressDenied))
 	}
 	k := notifyKey{digest: notifyDigest(wire), recipient: ep.Destination.Addr().As4(), port: ep.Destination.Port(), bytes: uint16(len(wire)), device: uint8(device), protocol: 1, kind: uint8(ssdp.Notify), subtype: uint8(c.Semantic().Subtype()), route: uint8(meta.Route), ingressSide: uint8(meta.Side), egressSide: uint8(ep.Side), version: 1}
 	return k, wire, ep, nil

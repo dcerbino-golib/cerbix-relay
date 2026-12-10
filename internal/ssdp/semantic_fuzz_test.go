@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -65,6 +66,9 @@ func semanticInvariant(t testing.TB, m Message, s SemanticMessage) {
 			case "UPnP/2.0":
 				wantRevision = UPnP20
 			}
+		}
+		if m.Kind != Search && oracleLGDeclaration(declaration) {
+			wantRevision = UPnP10
 		}
 		if m.Kind != Search && wantRevision == Unspecified {
 			t.Fatal("accepted SERVER without supported declaration")
@@ -244,13 +248,39 @@ func locationInvariant(t testing.TB, l Location) {
 		t.Fatal("query rewrite")
 	}
 }
+
+// Independent finite exception oracle; does not call production metadata code.
+func oracleLGDeclaration(s string) bool {
+	return s == "WebOS/4.0.0 UPnP/1.0" || s == "WebOS/4.1.0 UPnP/1.0" || s == "Linux/i686 UPnP/1,0 DLNADOC/1.50 LGE WebOS TV/Version 0.9"
+}
 func checkSemanticFuzz(t *testing.T, m Message, expectedValid bool) {
 	t.Helper()
 	before := cloneMessages([]Message{m})
 	a, err := ValidateMessage(m, Strict, DefaultLimits())
 	b, e2 := ValidateMessage(m, LGThinQ, DefaultLimits())
-	if err != e2 || !reflect.DeepEqual(a, b) || !reflect.DeepEqual([]Message{m}, before) {
-		t.Fatal("profile/determinism/input mutation")
+	server, _ := oracleHeader(m, "server")
+	if m.Kind != Search && oracleLGDeclaration(server) {
+		// Compare errors against an independent strict message with a canonical
+		// declaration. Other fields, including invalid shape/relations, still apply.
+		canonical := m
+		canonical.Headers = append([]Header(nil), m.Headers...)
+		for i, h := range canonical.Headers {
+			if strings.EqualFold(h.Name, "server") && oracleLGDeclaration(strings.Trim(h.Value, " \t")) {
+				canonical.Headers[i].Value = "s/1 UPnP/1.0 t/1" + strings.Repeat(" ", len(h.Value)-len("s/1 UPnP/1.0 t/1"))
+			}
+		}
+		_, expected := ValidateMessage(canonical, Strict, DefaultLimits())
+		if e2 != expected {
+			t.Fatal("LG exception changed other validation", e2, expected)
+		}
+		if e2 == nil {
+			semanticInvariant(t, m, b)
+		}
+	} else if err != e2 || !reflect.DeepEqual(a, b) {
+		t.Fatal("unexpected profile divergence")
+	}
+	if !reflect.DeepEqual([]Message{m}, before) {
+		t.Fatal("input mutation")
 	}
 	if err != nil {
 		e, ok := err.(SemanticError)
@@ -280,6 +310,13 @@ func FuzzSemanticMessage(f *testing.F) {
 			}
 			f.Add(synthetic(m.StartLine, lines...))
 		}
+	}
+	for _, name := range []string{"webos-response", "renderer-response", "webos-notify"} {
+		b, err := os.ReadFile("../../testdata/ssdp/lg-thinq/" + name + ".ssdp")
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b)
 	}
 	f.Add([]byte("M-SEARCH * HTTP/1.1\r\nHOST:invalid\r\n\r\n"))
 	f.Add([]byte{})

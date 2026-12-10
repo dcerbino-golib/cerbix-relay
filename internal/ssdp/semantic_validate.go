@@ -121,7 +121,7 @@ func messageMatrix(kind MessageKind, sub NotificationSubtype, modern bool, rev R
 
 // ValidateMessage validates a single, possibly directly constructed Message.
 // This grants no authorization, correlation, forwarding rights or real-device
-// compatibility. Profiles are explicit and currently identical. No IO or clock.
+// compatibility. LGThinQ permits documented legacy SERVER declarations. No IO or clock.
 // Error precedence (P2): profile/limits; shape and global prohibitions in header
 // order; NTS; contextual NEXTBOOTID; relevant declaration; required fields in
 // Field order; V grammars in Field order; USN and NEXT/BOOT relations.
@@ -168,6 +168,9 @@ func ValidateMessage(m Message, profile Profile, limits Limits) (SemanticMessage
 	}
 	if declaration != NoField {
 		rev, ok := agentRevision(fields.value(declaration), declaration == FieldServer)
+		if !ok && profile == LGThinQ && declaration == FieldServer {
+			rev, ok = lgServerRevision(fields.value(declaration))
+		}
 		if !ok {
 			return SemanticMessage{}, semanticError(CodeValue, declaration)
 		}

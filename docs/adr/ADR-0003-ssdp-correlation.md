@@ -157,3 +157,16 @@ operational deadline without renewal and global fault before an actual attempt.
 M2.6 must recount its resources and test mutation, re-pairing, replay, double
 ClaimOnce, fault and ownership release. See the normative
 [deduplication and binder contract](../functional-spec.md#6-location-announcements-duplication-and-loops).
+
+
+## M5.2-F1 implementation note
+
+Local replay of private LG interoperability evidence reproduced a SERVER
+semantic rejection before LOCATION and pending correlation. The explicit
+`lg-thinq` profile now recognizes three finite legacy SERVER declarations as
+UPnP 1.0; see [the exact contract](../ssdp-validation.md). Strict parsing,
+selector matching, same-device URL policy and bounded correlation remain in
+force. This compatibility correction preserves received SERVER values on
+egress and does not authorize destinations or establish real-device success.
+Dynamic LOCATION ports remain explicitly configured; the evidence does not
+justify wildcard or learned destinations.

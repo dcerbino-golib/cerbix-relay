@@ -1,0 +1,9 @@
+HTTP/1.1 200 OK
+Location: http://198.51.100.10:1901/
+Cache-Control: max-age=1800
+Server: WebOS/4.1.0 UPnP/1.0
+EXT: 
+USN: uuid:00000000-0000-4000-8000-000000000001::urn:lge-com:service:webos-second-screen:1
+ST: urn:lge-com:service:webos-second-screen:1
+Date: Thu, 10 Dec 2026 12:00:00 GMT
+

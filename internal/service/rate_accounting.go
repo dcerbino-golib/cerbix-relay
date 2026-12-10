@@ -148,7 +148,7 @@ func (s *pending) rateError(err error) error {
 		}
 		return fail(Lifecycle)
 	}
-	return fail(Denied)
+	return fail(RateDenied)
 }
 func (s *pending) rateSpend(a r.Admission) (r.ClientRef, error) {
 	if s.rates == nil {
@@ -159,7 +159,7 @@ func (s *pending) rateSpend(a r.Admission) (r.ClientRef, error) {
 		return r.ClientRef{}, s.rateError(err)
 	}
 	if v.Status != r.Ready {
-		return r.ClientRef{}, fail(Denied)
+		return r.ClientRef{}, fail(RateDenied)
 	}
 	return c, nil
 }
@@ -180,14 +180,14 @@ func (s *pending) ratePre(m policy.Metadata, n int) (policy.IngressScope, error)
 	case policy.NotifyIngress:
 		g, k = r.PreGlobalNotify, r.PreDeviceNotify
 	default:
-		return policy.IngressScope{}, fail(Denied)
+		return policy.IngressScope{}, fail(MetadataDenied)
 	}
 	if _, err := s.rateSpend(r.Admission{Kind: g, Units: 1}); err != nil {
 		return policy.IngressScope{}, err
 	}
 	scope, err := s.plan.ClassifyRateIngress(m, n)
 	if err != nil {
-		return policy.IngressScope{}, fail(Denied)
+		return policy.IngressScope{}, policyFailure(err)
 	}
 	ip, _ := scope.ClientIPv4()
 	dev := -1
@@ -212,7 +212,7 @@ func (s *pending) rateSemantic(scope policy.IngressScope, k r.AdmissionKind, n i
 		return r.ClientRef{}, nil
 	}
 	if !s.plan.OwnsIngressScope(scope) || n <= 0 {
-		return r.ClientRef{}, fail(Denied)
+		return r.ClientRef{}, fail(RateDenied)
 	}
 	ip, _ := scope.ClientIPv4()
 	dev := -1

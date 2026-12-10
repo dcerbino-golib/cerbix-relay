@@ -120,6 +120,7 @@ and the Coordinator copies whatever it keeps.
 - Transport rejections, service denials and non-Accepted outcomes are logged only when their counter reaches a power of two. Sustained invalid traffic therefore yields O(log n) lines.
 - Wake sequence terminations (M3.4-F2) are counted once per sequence in seven fixed reasons (completed, deadline, output_budget, capacity, unknown_attempt, cancelled, fault), logged at powers of two (completed at Debug) and in one shutdown summary line. Ingress denials, sequence terminations and per-frame outcomes are separate counters.
 - Kernel receive-queue drops (M4.2, F3) are kept per ingress role in a fixed array, logged when a role's total reaches a new power of two and in one shutdown summary line, separately from rejections, denials and outcomes.
+- SSDP ingress denials distinguish `parse`, `semantic`, `policy` (including selectors/LOCATION), `correlation`, `rate-limit`, `egress`, and `metadata`; `full` remains resource saturation. A datagram without candidates reports its first static issue in deterministic message/device order. Mixed batches retain only eligible candidates; this is not a per-header audit log. Existing transport rejection and send-outcome logs distinguish kernel/transport failure from service rejection.
 - Logs contain closed codes, class and role names, errno numbers and counts. They never contain payloads, addresses, MACs, ST/NT values or other header values.
 
 ## Tests

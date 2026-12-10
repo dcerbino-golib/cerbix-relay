@@ -42,7 +42,8 @@ from the target itself or from the device, never from guesses.
   lease, for a device that must be woken. Never add an unverified or guessed
   MAC; the relay never authorizes unknown MACs.
 - [ ] `ssdp.profile`: `lg-thinq` for LG ThinQ devices, otherwise `strict`. The
-  profiles currently validate identically; no LG-specific exception exists.
+  `lg-thinq` profile permits only the documented legacy SERVER declarations; all
+  authorization and LOCATION checks still apply (see [SSDP validation](ssdp-validation.md)).
 - [ ] `ssdp.st`: only the search targets clients actually use for this device
   (observed from the PoC or the client application), not `ssdp:all` unless a
   concrete target is also listed.

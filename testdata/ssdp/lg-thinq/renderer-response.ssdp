@@ -1,0 +1,10 @@
+HTTP/1.1 200 OK
+Location: http://198.51.100.10:1605/
+Cache-Control: max-age=1800
+Server: Linux/i686 UPnP/1,0 DLNADOC/1.50 LGE WebOS TV/Version 0.9
+EXT: 
+USN: uuid:00000000-0000-4000-8000-000000000001::urn:schemas-upnp-org:device:MediaRenderer:1
+ST: urn:schemas-upnp-org:device:MediaRenderer:1
+Date: Thu, 10 Dec 2026 12:00:00 GMT
+DLNADeviceName.lge.com: Synthetic%20TV
+

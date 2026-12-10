@@ -147,6 +147,12 @@ validity implementation. For example 02:00:00:00:00:10 is synthetic and locally
 administered. Multicast/broadcast/zero are rejected, but parsing does not prove
 that the device owns the MAC or permits traffic.
 
+LOCATION ports remain an explicit per-device allowlist, including for `lg-thinq`.
+A TV may advertise different ports after a restart; an owner must review new
+ports, update the private configuration and restart through the deployment
+runbook. No learned ports, wildcard ports, DNS destinations or unrestricted
+URL destinations are enabled. See the [LG SERVER exceptions](ssdp-validation.md).
+
 LOCATION schemes and ports form a cross-product for that single host. The schema
 cannot express paired scheme/port tuples or per-path policy. It has no USN pin,
 custom UUID mapping or learned device. Config accepts lexical ST/NT strings;

@@ -716,7 +716,9 @@ func TestRelayLogAmplificationBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := h.logs.String()
-	if n := strings.Count(logs, "service denied ingress"); n > 11 {
+	// Unknown MAC policy denials and pre-admission rate denials have separate
+	// fixed counters, each logging at most ten times for 1000 events.
+	if n := strings.Count(logs, "service denied ingress"); n > 20 {
 		t.Fatal("denial log amplification", n)
 	}
 	if n := strings.Count(logs, "transport rejected ingress"); n > 11 || n == 0 {

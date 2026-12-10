@@ -26,14 +26,21 @@ const (
 	ExpiredTime
 	Lifecycle
 	Stale
+	ParseDenied
+	SemanticDenied
+	PolicyDenied
+	CorrelationDenied
+	RateDenied
+	EgressDenied
+	MetadataDenied
 )
 
 // Error contains no input identifiers, payload, addresses or wrapped errors.
 type Error struct{ Code Code }
 
 func (e Error) Error() string {
-	names := [...]string{"unknown", "invalid", "clock", "overflow", "denied", "full", "reference", "transition", "order", "expired", "lifecycle", "stale"}
-	if e.Code < Invalid || e.Code > Stale {
+	names := [...]string{"unknown", "invalid", "clock", "overflow", "denied", "full", "reference", "transition", "order", "expired", "lifecycle", "stale", "parse", "semantic", "policy", "correlation", "rate-limit", "egress", "metadata"}
+	if e.Code < Invalid || e.Code > MetadataDenied {
 		return "pending: unknown"
 	}
 	return "pending: " + names[e.Code]
@@ -417,4 +424,36 @@ func (e Engine) Statistics() Statistics {
 	}
 	s := e.state
 	return Statistics{s.subsUsed, s.physUsed, s.edgesUsed, s.work, s.tx, s.wireBytes, s.queued, s.capacityCharge, s.attempted, s.fault}
+}
+
+// policyFailure preserves a closed rejection stage without exposing input text.
+func policyFailure(err error) error {
+	if e, ok := err.(policy.Error); ok {
+		return policyCodeFailure(e.Code)
+	}
+	return fail(PolicyDenied)
+}
+func policyCodeFailure(c policy.Code) error {
+	switch c {
+	case policy.SyntaxDenied:
+		return fail(ParseDenied)
+	case policy.SemanticDenied:
+		return fail(SemanticDenied)
+	case policy.InvalidMetadata, policy.SourceDenied, policy.DestinationDenied:
+		return fail(MetadataDenied)
+	case policy.OutputDenied, policy.LimitDenied:
+		return fail(EgressDenied)
+	default:
+		return fail(PolicyDenied)
+	}
+}
+
+// With no candidates, report the first issue in deterministic message/device
+// order. Partial evaluation still forwards only its authorized candidates.
+func evaluationFailure(e policy.Evaluation) error {
+	issues := e.Issues()
+	if len(issues) != 0 {
+		return policyCodeFailure(issues[0].Code)
+	}
+	return fail(PolicyDenied)
 }

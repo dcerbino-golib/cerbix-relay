@@ -28,11 +28,11 @@ type searchProof struct {
 // Candidates and parsed/prepared representations exist only on this call stack.
 func (s *pending) prepare(meta policy.Metadata, raw []byte) ([]searchGroup, []searchProof, error) {
 	if meta.Role != policy.SearchIngress || len(raw) > s.params.DatagramBytes {
-		return nil, nil, fail(Denied)
+		return nil, nil, fail(MetadataDenied)
 	}
 	e, err := s.plan.EvaluateSSDP(meta, raw)
 	if err != nil {
-		return nil, nil, fail(Denied)
+		return nil, nil, policyFailure(err)
 	}
 	groups := []searchGroup{}
 	proofs := []searchProof{}
@@ -40,20 +40,20 @@ func (s *pending) prepare(meta policy.Metadata, raw []byte) ([]searchGroup, []se
 	for _, candidate := range e.Candidates() {
 		q, err := s.plan.ProveCorrelation(candidate)
 		if err != nil || q.MessageIndex() != 0 {
-			return nil, nil, fail(Denied)
+			return nil, nil, fail(CorrelationDenied)
 		}
 		if len(proofs) == 0 {
 			origin = q.IngressRef()
 		} else if q.IngressRef() != origin {
-			return nil, nil, fail(Denied)
+			return nil, nil, fail(CorrelationDenied)
 		}
 		part, err := s.plan.PrepareSSDP(candidate)
 		if err != nil {
-			return nil, nil, fail(Denied)
+			return nil, nil, fail(EgressDenied)
 		}
 		dg, err := s.plan.ComposeSSDP([]policy.PreparedMessage{part})
 		if err != nil {
-			return nil, nil, fail(Denied)
+			return nil, nil, fail(EgressDenied)
 		}
 		wire, endpoint := dg.Payload(), dg.Endpoint()
 		g := -1
@@ -70,7 +70,7 @@ func (s *pending) prepare(meta policy.Metadata, raw []byte) ([]searchGroup, []se
 		proofs = append(proofs, searchProof{q, g})
 	}
 	if len(proofs) == 0 {
-		return nil, nil, fail(Denied)
+		return nil, nil, evaluationFailure(e)
 	}
 	return groups, proofs, nil
 }

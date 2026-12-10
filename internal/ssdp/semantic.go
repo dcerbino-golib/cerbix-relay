@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// Profile is selected by configuration, never by received metadata. Both
-// supported profiles currently enforce exactly the same contract.
+// Profile is selected by configuration, never by received metadata. LGThinQ
+// permits only the documented legacy SERVER declarations in addition to Strict.
 type Profile uint8
 
 const (

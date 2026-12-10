@@ -72,9 +72,9 @@ The wire representation must use validated line framing and header boundaries;
 the display above is not a captured packet or a complete fixture.
 Header names are case-insensitive. Values must be parsed according to their
 semantics; do not lowercase URL paths, UUIDs, or all URNs indiscriminately.
-There are no automatic aliases. The explicit strict/lg-thinq profiles currently
-apply identical rules; any future exception requires documented evidence and
-approval. The full implemented [semantic matrix](ssdp-validation.md) distinguishes
+There are no automatic selector aliases. The explicit `lg-thinq` profile permits
+only the evidence-backed legacy SERVER declarations documented in the semantic
+matrix; `strict` retains the standard declaration grammar. The full implemented [semantic matrix](ssdp-validation.md) distinguishes
 required/optional/unused/forbidden fields and validated/opaque treatment.
 
 Validate source subnet, ingress interface, destination address, and destination

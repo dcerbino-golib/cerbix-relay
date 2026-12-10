@@ -1,0 +1,9 @@
+NOTIFY * HTTP/1.1
+Host: 239.255.255.250:1900
+Location: http://198.51.100.10:1747/
+NTS: ssdp:alive
+Cache-Control: max-age=1800
+Server: WebOS/4.0.0 UPnP/1.0
+USN: uuid:00000000-0000-4000-8000-000000000001::urn:lge-com:service:webos-second-screen:1
+NT: urn:lge-com:service:webos-second-screen:1
+

@@ -34,11 +34,11 @@ var roleNames = [roles]string{"unknown", "search", "query", "notify", "wake"}
 
 // Bounded counter tables. Indexes are closed codes; nothing grows with traffic.
 const (
-	roles       = 5  // policy.Role 1..4
-	rejectCodes = 11 // transport.RejectReason 1..10
-	serviceCode = 13 // service.Code 1..11, 12 = non-service error
-	outcomes    = 5  // service.Outcome 1..4
-	preAttempts = 5  // transport.PreAttempt 1..4
+	roles       = 5                               // policy.Role 1..4
+	rejectCodes = 11                              // transport.RejectReason 1..10
+	serviceCode = int(service.MetadataDenied) + 2 // closed service codes plus non-service error
+	outcomes    = 5                               // service.Outcome 1..4
+	preAttempts = 5                               // transport.PreAttempt 1..4
 )
 
 // socketRoles indexes transport.SocketRole 1..5 (0 unused).
@@ -120,7 +120,7 @@ func (s *stats) kernelDrops(log *slog.Logger, role transport.SocketRole, n uint6
 
 func codeOf(err error) int {
 	var e service.Error
-	if errors.As(err, &e) && e.Code >= service.Invalid && e.Code <= service.Stale {
+	if errors.As(err, &e) && e.Code >= service.Invalid && e.Code <= service.MetadataDenied {
 		return int(e.Code)
 	}
 	return serviceCode - 1
