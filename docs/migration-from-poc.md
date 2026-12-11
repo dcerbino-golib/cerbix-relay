@@ -24,9 +24,10 @@ repository.
 
 Status: the ordering below was exercised in a disposable container with a
 **simulated** PoC and old guard (see [deployment](deployment.md#verification-status-m43)).
-It has not been run on the real Raspberry Pi; doing so is an M5 task, in an
-authorized maintenance window, preferably with console access in addition to
-SSH.
+The maintainer subsequently confirmed RC2 target deployment and M5 functionality
+([testing](testing.md#m5-owner-confirmed-raspberry-pi-validation)); this does not
+claim every migration/return branch was rehearsed on hardware. Further migrations
+require an authorized window and a management/rollback path.
 
 ## Safety rules for every step
 

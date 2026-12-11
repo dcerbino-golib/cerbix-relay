@@ -1,6 +1,6 @@
 # ADR-0004: Wake-on-LAN and ThinQ compatibility
 
-Status: Accepted design; internal codec implemented, relay integration pending.
+Status: Accepted design; codec and runtime integration implemented; limited maintainer-reported standby wake in M5.
 Date: 2026-12-01
 
 ## Context
@@ -48,3 +48,10 @@ Go 1.26.0 compatibility smoke campaigns; previous extended fuzzing and benchmark
 remain Go 1.27.4 evidence. Both versions cross-compile Linux ARM64 tests without
 executing them. No new hardware/network or operational relay validation is
 claimed. Future implementations must repeat minimum-version checks.
+
+## M5 evidence boundary (2026-12-11)
+
+The maintainer confirmed RC2 Raspberry Pi/LG ThinQ functionality; see
+[testing](../testing.md#m5-owner-confirmed-raspberry-pi-validation). Earlier
+milestone statements retain their historical scope. This does not establish
+all LG/UPnP/vendor variants or change the accepted runtime contract.

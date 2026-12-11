@@ -1,6 +1,6 @@
 # ADR-0003: SSDP contract and correlation
 
-Status: Accepted design; pure policy/correlation and NOTIFY deduplication implemented through M2.3; operational integration pending.
+Status: Accepted design; operational integration implemented; limited maintainer-reported LG target validation in M5.
 Date: 2026-12-01
 
 ## Context
@@ -158,7 +158,6 @@ M2.6 must recount its resources and test mutation, re-pairing, replay, double
 ClaimOnce, fault and ownership release. See the normative
 [deduplication and binder contract](../functional-spec.md#6-location-announcements-duplication-and-loops).
 
-
 ## M5.2-F1 implementation note
 
 Local replay of private LG interoperability evidence reproduced a SERVER
@@ -170,3 +169,10 @@ force. This compatibility correction preserves received SERVER values on
 egress and does not authorize destinations or establish real-device success.
 Dynamic LOCATION ports remain explicitly configured; the evidence does not
 justify wildcard or learned destinations.
+
+## M5 evidence boundary (2026-12-11)
+
+The maintainer confirmed RC2 Raspberry Pi/LG ThinQ functionality; see
+[testing](../testing.md#m5-owner-confirmed-raspberry-pi-validation). Earlier
+milestone statements retain their historical scope. This does not establish
+all LG/UPnP/vendor variants or change the accepted runtime contract.

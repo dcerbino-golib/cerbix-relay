@@ -1,6 +1,6 @@
 # ADR-0001: Go and supported platforms
 
-Status: Accepted; current pure components verified with Go 1.26.0 and Go 1.27.4 on macOS ARM64; Linux execution pending.
+Status: Accepted; minimum Go 1.26.0, tested compiler Go 1.27.4; maintainer-reported Linux ARM64 target validation in M5.
 Date: 2026-12-01
 
 ## Context
@@ -44,3 +44,11 @@ extended campaigns and benchmarks remain Go 1.27.4 evidence. Both toolchains
 cross-compile the four Linux ARM64 test binaries; no Linux or Raspberry Pi
 execution is claimed. Future implementations must repeat minimum-version
 checks. The original Decision and historical evidence are unchanged.
+
+## Target validation (2026-12-11)
+
+The maintainer confirmed RC2 operation on Raspberry Pi 4 / Debian 13.8 ARM64. This
+supersedes the historical pending-execution statements for that tested setup,
+not for every Linux platform. Local release verification checks cover Go 1.26.0
+compatibility and Go 1.27.4 verification; cross-build and hardware evidence remain
+separate. See [testing](../testing.md#m5-owner-confirmed-raspberry-pi-validation).

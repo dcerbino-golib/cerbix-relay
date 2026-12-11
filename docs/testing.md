@@ -5,6 +5,65 @@ perform network/hardware tests. See [README](../README.md) for toolchain status.
 Use an already installed toolchain; GVM is optional and no token, personal-brain,
 Keychain or operational configuration is required.
 
+## M5 owner-confirmed Raspberry Pi validation
+
+Evidence for v0.1.0 (2026-12-11): the maintainer reports target validation of
+v0.1.0-rc.2, commit `e0378abba85125a739bfaccc4459acd74a9b23ee`; v0.1.0 changes
+documentation only. Hardware was a Raspberry Pi 4 Model B Rev 1.4 running
+Debian 13.8 ARM64. These are maintainer-reported observations; they were not
+re-executed or independently re-collected during documentation verification.
+
+| Maintainer-reported check | Observed result |
+|---|---|
+| LG ThinQ | Cross-VLAN discovery/control, standby power-on, power-off, volume and pointer worked; same-VLAN operation also worked |
+| Continuous operation | About 13 h 18 min, average CPU 0.5%, RSS 40356 KiB (about 39.4 MiB), no automatic restarts during that interval |
+| Complete reboot | Guard completed before protected VLAN activation; interfaces and relay started automatically; ThinQ worked afterwards |
+| Intentional SIGKILL | systemd restarted the daemon after about five seconds; ThinQ worked after restart |
+| Device VLAN removal | Topology detection exited 1; guard persisted; management interface/default route unaffected; documented manual unit recovery restored both VLAN addresses and ThinQ |
+| Existing services | Remote Tailscale access, Jellyfin video playback and Docker application functionality confirmed |
+| Identity/hardening | Dedicated non-root identity; all five capability sets only CAP_NET_BIND_SERVICE (0x400); NoNewPrivs=1, Seccomp=2, no file capabilities; systemd security exposure score 3.0 OK |
+| Sockets and files | Five expected UDP sockets; executable 0755 root:root; config directory 0750 root:cerbix-relay, config 0640 root:cerbix-relay, guard 0644 root:root |
+
+One limited shutdown interval reported no transport rejection, failed,
+indeterminate or not-sent outcomes and zero receive-queue drops, with one
+completed wake sequence. Denials are expected for excluded traffic; the owner
+also observed two pending-capacity denials without an associated functional
+failure. These observations neither prove absence of all drops nor establish
+throughput, worst-case resource use, long-term reliability or security certification.
+
+RC1's response failure was reproduced at SERVER validation before LOCATION or
+pending correlation. RC2 accepts only three observed legacy declarations under
+explicit `lg-thinq`; the maintainer separately added observed ports to the private
+LOCATION allowlist. Public fixtures are synthetic, preserve CRLF and contain no
+real device identifiers. This does not validate every optional vendor NOTIFY,
+DIAL variant or real concatenated-response framing.
+
+ThinQ intermittently displayed an incorrect Wi-Fi network name and temporarily
+reported the TV offline on its own VLAN; the cause was not established and
+operation recovered. The relay is not assigned causality from that observation.
+
+### Automated verification for v0.1.0
+
+On macOS ARM64, Go 1.27.4: gofmt verification, `go vet ./...`, `go test ./...`
+and `go test -race ./...` passed. `go test ./...` also passed with Go 1.26.0.
+A development executable cross-built for Linux ARM64; it was not run on the Pi
+during that verification. POSIX deployment scripts passed `sh -n`, and the documentation
+diff passed whitespace checks. No new timed fuzz or historical integration
+campaign was run. Build the first stable distribution from the approved clean
+commit, verify it, then associate its tag with that exact revision. Published
+releases can be reproduced from the clean tagged checkout; see
+[deployment](deployment.md#release-distributions-and-upgrading-from-v010-rc2).
+
+### Remaining scope
+
+The maintainer-reported cases above do not establish exhaustive load/flood behavior,
+all interface/address replacement races, all boot/shutdown timings, every
+Tailscale mode (subnet router/exit node), all host services or all LG models.
+No continuous firewall integrity monitoring is provided. Manual recovery after
+interface loss is an accepted operational limitation. Historical laboratory
+results below retain their original scope; their then-pending hardware status
+is superseded only for the maintainer-reported cases above.
+
 ## Local commands
 
 ```sh
@@ -42,7 +101,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o /tmp/cerbix-ssdp-linux-arm64
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o /tmp/cerbix-preflight-linux-arm64.test ./internal/preflight
 ```
 
-## Existing evidence and limitations
+## Historical M1 evidence and limitations
 
 Go 1.26.0, the declared minimum, and Go 1.27.4, the ordinary development
 toolchain, pass build, vet, unit tests, race detection and coverage for the four
@@ -177,7 +236,7 @@ docker run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW \
 
 It reports CPU, RSS, descriptors, Wake latency and shutdown latency.
 
-**Known limitation measured in M3.4 (Docker Desktop on Apple silicon, not Raspberry Pi; historical, remediated by M3.4-F and M3.4-F2 below).** The Coordinator's cleanup sweeps are proportional to configured capacity (`limits.pending_total` and the Response slabs derived from it), not to occupancy. The owner drains them synchronously at a fixed Tick. While draining, it reads no ingress, and the kernel drops datagrams, Wake included. With the default limits:
+**Known limitation measured in M3.4 (Docker Desktop on Apple silicon, not Raspberry Pi; historical, remediated by M3.4-F and M3.4-F2 below).** The Coordinator's cleanup sweeps are proportional to configured capacity (`limits.pending_total` and the Response slabs derived from it), not to occupancy. The maintainer drains them synchronously at a fixed Tick. While draining, it reads no ingress, and the kernel drops datagrams, Wake included. With the default limits:
 - about 1 valid Search/s already costs about a third of a core;
 - 5 Search/s saturates a core and most Wakes are lost.
 
@@ -230,8 +289,8 @@ namespaces using documentation addresses. Results and the exact layout are in
 `systemd-analyze verify` passes; full SSDP and Wake work with only
 `CAP_NET_BIND_SERVICE`; without it the port 9 bind fails with exit 1; invalid
 configuration, missing address, stop and bounded restarts behave as documented.
-This is not target-kernel evidence: running the unit on the Raspberry Pi remains
-an obligation.
+This M4.1 result is container evidence. Later maintainer-reported target checks are
+listed in the M5 section above.
 
 ## Firewall guard, interface lifecycle and UDP observability (M4.2)
 
@@ -295,17 +354,12 @@ validation, explicit activation, functional SSDP and Wake, upgrade, failed
 upgrades, rollback, uninstall, reinstall, migration and return to the PoC.
 Results are in [deployment](deployment.md#verification-status-m43). The harness
 is test-only and not part of the repository. It is not Raspberry Pi evidence:
-the real migration and the M5 checklist remain.
+later target observations are listed separately in the M5 section above.
 
-## Future verification
+## Further verification
 
-Stateful components need fake clocks, cancellation and bounded queues/timers.
-Linux integration must verify metadata/interface binding, isolation, source and
-destination selection, multicast/unicast/broadcast behavior and absence of
-leakage. Authorization, egress treatment and correlation require explicit tests
-before networking is enabled. Correlation's delayed-response ambiguity remains.
-Deployment acceptance includes least privileges, firewall persistence, stop,
-crash, reboot, interface activation, host service regressions and genuinely
-remote Tailscale paths. LG ThinQ/DIAL real-device interoperability, representative
-concatenation framing and Raspberry Pi trials remain unverified. These tests are
-future work, not results of local codecs or cross-compilation.
+Keep deterministic lifecycle/parser regression tests and rerun target checks when
+runtime code, host/kernel configuration or supported devices change. Extended
+flood/saturation testing, additional platform/vendor coverage and representative
+real concatenated-response framing remain outside the limited M5 evidence.
+Historical container tests do not become Raspberry Pi evidence retroactively.

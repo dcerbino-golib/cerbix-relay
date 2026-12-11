@@ -169,7 +169,6 @@ to USER-AGENT, arbitrary versions, added products, malformed framing, or the
 LOCATION rules, correlation, budgets and transport isolation still apply.
 No real-device success is implied by the local reproduction.
 
-
 Search USER-AGENT accepts bounded general HTTP syntax: product followed by zero
 or more SP/HTAB-separated products/comments; product=token optionally /token.
 Comments must follow an initial product, balance parentheses with depth≤4 and
@@ -209,7 +208,8 @@ NOTIFY, suffix kind/namespace/name/version equal NT; for Response the suffix
 version may equal or exceed ST, with kind/namespace/name equal exactly. Higher
 USN version does not authorize a higher ST or create an allowlist equivalence.
 Target type version and UPnP protocol revision are separate numbers. Neither
-UUID nor USN is proof of identity. Correlation is not implemented.
+UUID nor USN is proof of identity. Correlation is enforced separately by
+`internal/service`, not by this semantic validator.
 
 ## LOCATION subset and endpoint matching
 
@@ -252,5 +252,6 @@ retaining their order and original value bytes. Syntactic preservation does not
 permit policy consumption, raw logging or forwarding. In particular Application-URL
 can point elsewhere and does not inherit LOCATION matching. Egress treatment of
 extensions, consistent snapshot use and conjunctive device/source/pending/endpoint
-checks remain M2 decisions. Validating one representation then forwarding a
-modified original is unsafe. No serializer or transport is implemented.
+checks are implemented by `internal/policy` and `internal/service`. Validating
+one representation then forwarding a modified original is unsafe. Serialization
+and Linux transport are separate from this parser/semantic package.

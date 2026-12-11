@@ -1,6 +1,6 @@
 # ADR-0007: Verification strategy
 
-Status: Accepted; pure component verification available, runtime/device trials pending.
+Status: Accepted; local/container evidence and maintainer-reported M5 target results are documented separately.
 Date: 2026-12-01
 
 ## Context
@@ -48,3 +48,11 @@ binaries cross-compile successfully (four packages with each toolchain), without
 Linux ARM64 or Raspberry Pi execution. No operational relay or new hardware/
 network interoperability is validated. Future implementations must repeat the
 minimum-version gate; Go 1.27.4 remains the ordinary development toolchain.
+
+## M5 target evidence (2026-12-11)
+
+Maintainer-reported RC2 interoperability and resilience results are recorded in
+[testing](../testing.md#m5-owner-confirmed-raspberry-pi-validation), separately
+from automated verification for v0.1.0. Historical pending-trial statements
+above describe their original milestones. Limited target observations do not
+prove every vendor variant, extended saturation scenario or universal security.

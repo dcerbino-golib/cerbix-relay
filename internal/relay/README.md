@@ -14,7 +14,7 @@ production configuration here (see the executable and [deployment](../../docs/de
    goroutine: Run logs once and waits for cancellation.
 3. `policy.Compile`, then `service.NewCoordinator`, before any socket exists.
 4. `transport.Open`, which is all-or-nothing.
-5. The owner loop starts in the calling goroutine.
+5. The maintainer loop starts in the calling goroutine.
 
 Run returns nil after cancellation. It returns an error (`ErrFault`, `ErrClock`,
 `ErrReader`, `ErrQuiescence` or a wrapped setup error) when the process must exit
@@ -128,11 +128,7 @@ and the Coordinator copies whatever it keeps.
 - **Portable tests** (`relay_test.go`) drive the real Coordinator through `run` with a fake clock, fake sockets that poison and overwrite one buffer per Receive, and a fake link that mirrors `Transport.Send`.
 - **The Linux test** (`relay_linux_test.go`, `CERBIX_RELAY_NETTEST=1`) runs `Run` with real sockets. `testdata/netns.sh` provides a disposable namespace with veth pairs. Frames are injected and captured through `AF_PACKET`.
 
-Remaining work for M5 (M4 is container-verified):
-
-- privileges and capabilities on the target;
-- the firewall on the target (the M4.2 guard is container-verified);
-- interface lifecycle on the target (since M4.2 a topology change exits 1 and systemd readiness gates the restart);
-- systemd on the target;
-- Raspberry Pi timing;
-- real device interoperability.
+The maintainer confirmed RC2 Raspberry Pi operation, boot ordering, crash restart and
+manual recovery after VLAN loss. [Target evidence](../../docs/testing.md#m5-owner-confirmed-raspberry-pi-validation)
+is separate from the portable/container tests above. Extended load/platform
+coverage remains open; no automatic host-network repair is provided.

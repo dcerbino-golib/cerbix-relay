@@ -1,24 +1,21 @@
 # Functional specification
 
-Status: accepted architecture with implemented M1 components, completed M2 (M2.1–M2.7) pure
-policy, SSDP correlation, NOTIFY deduplication, temporal accounting, WoL scheduling and service composition,
-the M3.1 Linux UDP datagram transport, the M3.2 runtime event loop and the M3.3 `cerbix-relay` executable (CLI, static configuration check, signal handling). It is not production ready. M3.4 exercised the executable with real packets in a disposable Linux namespace and measured an owner-loop CPU saturation under SSDP Response fanout; M3.4-F reduced cleanup work to reached deadlines and occupied rows; M3.4-F2 (accepted, ADR-0010) stops cleanup at a verified fixed point and isolates Wake output budget and capacity from SSDP (see testing.md). M3 is complete and accepted; M4 (security and deployment) is complete and accepted, with the M4.1 service identity, capabilities and systemd unit, the M4.2 firewall guard, interface lifecycle, runtime topology checks (F2) and kernel drop counters (F3), and the M4.3 distribution, installation, upgrade and rollback procedures described in [deployment](deployment.md) and the M4.2 section below; all are container-verified, and Raspberry Pi validation is M5. Operational integration and device validation below remain
-future acceptance criteria; §6 defines deduplication, §7 defines WoL scheduling and §8 defines temporal accounting.
+Status: implemented selective relay, v0.1.0. Maintainer-reported Raspberry Pi
+validation of v0.1.0-rc.2, whose runtime v0.1.0 preserves unchanged, is recorded
+in [testing](testing.md#m5-owner-confirmed-raspberry-pi-validation).
+Historical milestone sections below retain their original test boundaries;
+future-looking statements there do not override the current validation summary.
 
 ## Implementation map
 
-| Layer | Implemented contract | Boundary still pending |
+| Layer | Implemented contract | Boundary |
 |---|---|---|
-| Configuration | [JSON v1](configuration.md): Decode, Validate, finite defaults | CLI and host readiness |
-| SSDP syntax | [Datagram parsing](ssdp-validation.md): strict CRLF and atomic response concatenation | Representative real-device framing |
-| SSDP semantics | Contextual matrix, typed owned snapshot, target/USN/LOCATION rules | Runtime authorization and egress |
-| WoL | [Exact payload codec](wol-validation.md), MAC policy, standard generation and bounded scheduler | Operational binding and transmission |
-| Static feasibility | [Preflight](preflight.md), joint witnesses and fail-closed gate | Application integration and runtime prerequisites |
-| Static policy/egress | Owned conjunctive selectors, validated filtered output, compact provenance | Operational dispatch authority |
-| SSDP state | Pending/coalescing, Accepted-only correlation/fanout, NOTIFY-only dedup, accounted admission/reservation, Coordinator/ClaimOnce and resource/Wake views | Raspberry Pi measurements |
-| Transport | [Linux UDP sockets](../internal/transport/README.md), attested ingress metadata, Dispatch send and outcome mapping | Raspberry Pi validation |
-| Runtime | [Single-owner loop](../internal/relay/README.md): ingress routing, ClaimOnce/Send/facts, Wake-driven timer, shutdown and fault handling | CLI, systemd, privileges, firewall (M4) |
-| Temporal accounting | Bounded packet buckets, escrow ledger and client pinning | Actual attempt attestations and ClaimOnce |
+| Configuration/preflight | Strict JSON v1, finite limits, joint static feasibility | Static validity is not host readiness |
+| SSDP | Strict framing/semantics, owned snapshots, explicit selectors and same-device URLs | Finite LG profile exceptions; real concatenation/vendor coverage limited |
+| WoL | Exact 102/113-byte input, authorized MACs, standard output and bounded scheduler | No unknown-device authorization |
+| Policy/state/rates | Correlation, NOTIFY dedup, accounted budgets and Coordinator/ClaimOnce | Imperfect shared-socket correlation; saturation denies work |
+| Transport/runtime | Linux IPv4 UDP, kernel metadata, single-owner lifecycle, topology checks | Interface loss exits; no host-network repair |
+| Deployment | Dedicated identity, external persistent guard, readiness, install/rollback | No continuous firewall integrity monitoring |
 
 Syntax acceptance, semantic validity, formal Config validity, static feasibility,
 authorization and service availability must never be treated as interchangeable.
@@ -48,7 +45,7 @@ interface/address associations must be rejected before transmission.
 Policies default to deny. Interface selection must not silently fall back to
 the default route. A missing interface is an explicit startup/runtime error.
 
-The planned `--check-config` validates configuration without opening network
+`--check-config` validates configuration without opening network
 sockets or changing host state. `--config` selects the configuration file.
 There is no hot reload in the first version. Operational files stay outside
 the repository. The [JSON schema](configuration.md) is implemented. Decode applies
@@ -120,7 +117,7 @@ Do not describe this design as exact transaction correlation.
 
 ## 5. Concatenated responses
 
-The owner reported multiple SSDP responses in individual UDP datagrams.
+The maintainer reported multiple SSDP responses in individual UDP datagrams.
 No representative public fixture has yet been obtained, and the precise
 framing, final delimiters, and combinations of ST values remain unverified.
 
@@ -207,7 +204,7 @@ NonLocal origin, local-source exclusion and configured device/client selectors.
 M3 must attest origin against all local addresses and apply the actual bindings
 and disabled multicast loopback; the pure policy does not inspect the host.
 Multiple relay instances and external reflectors require M3/M4 deployment
-constraints. Anti-loop operation is not verified before M3/M5, and rewritten
+constraints. Anti-loop correctness depends on transport metadata and deployment isolation; rewritten
 reflections cannot be promised distinguishable from legitimate packets.
 
 ### M2.6 binding requirement (NR-02)
@@ -291,7 +288,7 @@ Expired Next/Handoff without attempt evidence is ordinary denial, not such a fau
 
 M25C-F1 remains classified Major: the Grant Started/Closure path now reuses native
 Wake device/generation/backlink validation before financial or cooldown mutation.
-The owner accepted the remediation on Codex verification; the additional Claude
+The maintainer accepted the remediation on Codex verification; the additional Claude
 R2 was waived, not passed. Three historical dimensional failures remain preserved
 with pending352→360 and ResourceAccounting384→496 explanations; current unit gates
 pass. This is completion of M2.5's pure model, not an operational relay approval.
@@ -439,13 +436,11 @@ The daemon must not administer the firewall or disable global forwarding.
 Dedicated protections are installed and reviewed separately, without flushing
 or rewriting unrelated rules. They must survive relay stop/crash and be active
 before dedicated interfaces become exposed. Ordering the relay alone is not a
-proof of fail-closed startup. The M4.1 rootless model (`cerbix-relay` user,
-`CAP_NET_BIND_SERVICE` only, [deployment](deployment.md)) is verified in a
-disposable container and still needs verification on the target kernel. M4.2
-provides the external guard and the guard → interfaces → relay activation order
-(container-verified, see the M4.2 section), and M4.3 the installation and
-migration procedures (container-verified); reboot, target and real migration
-verification remain (M5).
+proof of fail-closed startup. The dedicated non-root model, external guard and guard → interfaces → relay
+activation order are implemented. The maintainer confirmed the tested RC2 target
+privileges, reboot ordering, interface-loss behavior and manual recovery; see
+[testing](testing.md#m5-owner-confirmed-raspberry-pi-validation) for evidence and
+limits. Container experiments and hardware observations remain separate.
 
 The host's ordinary routing, DNS, Internet access, SSH, container networking,
 media/web/file services, and Tailscale subnet/exit-node behavior must remain
@@ -471,23 +466,12 @@ specification alone.
 | Device compatibility | Cold-cache discovery, control, power-off and wake-up tested end-to-end with LG ThinQ |
 | Portability | Protocol unit tests run on macOS; Linux ARM64 build verified; declared minimum Go compatibility checked |
 
-Planned techniques include unit tests, fake clocks, parser fuzzing, race detector
-where supported, isolated Linux integration, load tests and authorized device
-tests. [Testing documentation](testing.md) distinguishes the pure tests already
-run from future integration and device trials. Linux ARM64 tests have only been
-cross-compiled with Go 1.26.0 and Go 1.27.4. The M1 gate recorded build,
-vet, unit/race tests and 98.1% coverage on macOS ARM64 with both versions, plus
-13 Go 1.26.0 fuzz smoke campaigns. The final M2.4 R3 gate separately records
-Go 1.27.4 build/vet/unit/race and 91.7% coverage, Go 1.26.0 build/unit/layout,
-and 35-second Bank/Accounted fuzz campaigns on Go 1.27.4.
-There is no Linux ARM64/Raspberry Pi execution or new hardware/network
-interoperability evidence. Go 1.27.4 remains the development toolchain; future
-implementations must repeat minimum-version checks.
-
-The architectural contract is approved. A complete operational specification
-still depends on representative framing evidence, operational accounting/binding
-and scheduling integration, and deployment/privilege evidence. JSON v1 and static preflight
-are implemented; these remaining gates must stay visible.
+Verification combines unit/fake-clock tests, parser fuzzing, race detection,
+isolated Linux tests and authorized device trials. [Testing](testing.md)
+separates historical gates, current local verification and maintainer-reported target
+results. Go 1.26.0 remains the minimum and Go 1.27.4 the tested compiler. Future
+runtime changes must repeat the relevant gates. Exhaustive load/platform/vendor
+coverage and real concatenated framing remain outside the limited M5 evidence.
 
 ## References
 
@@ -547,7 +531,7 @@ returning Full, so delayed retirement no longer denies Wake or Notify with a fre
 credit. It also remediated M27-F3: attempts timestamped before the ClaimOnce Tick are
 rejected prudentially, without refund. Details are in the
 [service contract](../internal/service/README.md#m27-final-m2-gate-remediation).
-M2 is complete in the pure model and was accepted by the owner (checkpoint D). M3 must satisfy:
+M2 is complete in the pure model and was accepted by the maintainer (checkpoint D). M3 must satisfy:
 
 - **T1** A single goroutine owns the Coordinator; all ingress, Claim, facts and
   `Advance` are serialized through it.
@@ -589,7 +573,7 @@ Local or Unknown origins are rejected. Egress sends only a claimed `Dispatch`:
 exact socket match, `IP_PKTINFO` forcing interface and source, deadline sampled
 immediately before one nonblocking `sendmsg`, explicit errno classification,
 and no retry or routing fallback. This satisfies the transport parts of T3, T5,
-T6 and T7. The owner loop and the T1, T2, T4 and T8 wiring are M3.2. Details,
+T6 and T7. The maintainer loop and the T1, T2, T4 and T8 wiring are M3.2. Details,
 options, privileges and resources are in the
 [transport contract](../internal/transport/README.md).
 
@@ -656,7 +640,7 @@ the mixed-protocol `ssdp_queue` compatibility change. Configuration effects are 
 - **Activation order.** Guard, then manually activated VLAN profiles, then the
   relay, with `BindsTo=` and a read-only readiness check before each step
   ([deployment](deployment.md#firewall-and-interface-lifecycle)).
-- **F2.** The owner loop checks the transport topology every second
+- **F2.** The maintainer loop checks the transport topology every second
   (`TopologyInterval`) and right after an attempted send fails with an
   interface errno. Missing, replaced or down interfaces, a changed address or
   `ip_nonlocal_bind≠0` stop traffic and exit 1 after outcomes already observed

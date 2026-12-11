@@ -3,8 +3,8 @@
 Status: Accepted design, implemented in M4 and accepted by the owner. M4.1 adds
 the service identity, capability model and systemd unit; M4.2 the external
 guard, the interface lifecycle and runtime topology checks; M4.3 the
-distribution, installation, upgrade and rollback procedures. All are verified
-only in disposable Linux ARM64 containers; target validation is M5.
+distribution, installation, upgrade and rollback procedures. Historical M4 verification used disposable Linux ARM64 containers; the owner
+subsequently confirmed the M5 target cases linked below.
 Date: 2026-12-01; M4 updates 2026-12-06
 
 ## Context
@@ -87,3 +87,14 @@ container with NetworkManager; the M4.3 procedures and a migration from a
 simulated PoC were exercised in the same kind of container. Target-kernel
 privilege, reboot persistence, fail-closed validation on the Raspberry Pi and
 the migration of the real deployment are not claimed (M5).
+
+## M5 target observations (2026-12-11)
+
+The maintainer confirmed RC2 guard-before-VLAN startup after reboot, crash restart,
+non-root CAP_NET_BIND_SERVICE-only execution and fail-closed exit on device VLAN
+loss, with persistent guard and documented manual recovery. Existing management
+and selected host services remained functional. See [testing](../testing.md#m5-owner-confirmed-raspberry-pi-validation)
+for scope and observed hardening/file modes. This supersedes the earlier
+pending-target status only for those cases. It is not formal security
+certification, continuous firewall integrity monitoring or a guarantee against
+all boot/shutdown races. No security architecture or runtime behavior changes.

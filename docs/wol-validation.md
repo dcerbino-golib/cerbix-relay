@@ -43,21 +43,17 @@ suffix. Any error returns a zero Packet. Fixed sentinels are ErrInvalidLength,
 ErrInvalidPrefix, ErrInvalidMAC, ErrInconsistentMAC and ErrInvalidThinQSuffix;
 no input bytes or operational identifiers appear in their messages.
 
-## Authorization and future integration
+## Authorization and runtime integration
 
 A parsed MAC identifies the requested destination; validity does not prove its
-owner or authorize transmission. Future runtime policy must additionally check
-source subnet, interface, destination broadcast/port and device MAC allowlist.
-No unknown MAC may be learned or authorized automatically.
-The planned per-device cooldown starts at the last actual send. Scheduling,
-reservation, bounded queues, cancellation, retransmission timing and UDP output
-remain unimplemented. Config stores approved initial timing values only; codec
-acceptance is independent of those settings and of SSDP limits.
+owner or authorize transmission. Runtime policy additionally checks source
+subnet, interface, destination broadcast/port and device MAC allowlist. No
+unknown MAC is learned or authorized automatically. `internal/service` provides
+bounded scheduling/cooldown and cancellation; `internal/transport` sends only
+Coordinator-authorized output. See the [functional specification](functional-spec.md#7-wol-formats-policy-and-scheduling)
+for the temporal contract; codec acceptance alone grants no scheduling rights.
 
-Unit/mutation/ownership tests, independent packet oracles, fuzz targets and
-allocation benchmarks are available. Build, vet, unit/race tests and coverage
-pass with Go 1.26.0 and Go 1.27.4 on macOS ARM64; Go 1.26.0 fuzzing is a short
-compatibility smoke check. Previous extended fuzzing and benchmarks refer to
-Go 1.27.4. Linux ARM64 tests are cross-compiled with both versions, not executed;
-no new hardware/network tests or real ThinQ compatibility are asserted. Future
-implementations must repeat minimum-version checks. See [testing](testing.md).
+Unit/mutation/ownership tests, independent packet oracles and fuzz targets remain
+separate from hardware evidence. The maintainer confirmed RC2 standby wake and
+power-off in the limited LG ThinQ setup described in [testing](testing.md#m5-owner-confirmed-raspberry-pi-validation).
+Future implementations must repeat minimum-version and relevant runtime checks.

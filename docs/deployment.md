@@ -1,9 +1,11 @@
 # Deployment (M4: identity, systemd, firewall guard, interfaces, installation)
 
-Status: M4 complete and accepted by the owner, **not production ready**. Nothing here has been
-verified on a Raspberry Pi, its kernel, its systemd or its NetworkManager; all
-evidence comes from disposable Linux ARM64 containers. Target validation is M5
-([checklist](#m5-target-validation-checklist)).
+Status: implemented deployment, with maintainer-reported RC2 Raspberry Pi validation
+on Debian 13.8 ARM64. The maintainer observed guard-before-VLAN boot ordering,
+automatic crash restart and manual recovery after interface loss; see
+[testing](testing.md#m5-owner-confirmed-raspberry-pi-validation). Historical M4
+container results below remain distinct from that hardware evidence. v0.1.0
+preserves the tested RC2 runtime behavior.
 
 Procedures: [build and distribution](#build-and-distribution),
 [installation](#installation), [activation](#activation), [upgrade](#upgrade),
@@ -293,7 +295,7 @@ the relay, but it cannot load the table.
 
 ## Interface failure at runtime (F2)
 
-The relay checks its topology on the owner goroutine every `TopologyInterval`
+The relay checks its topology on the maintainer goroutine every `TopologyInterval`
 (1 s) and immediately after an attempted send fails with `ENODEV`, `ENXIO`,
 `ENETDOWN`, `EADDRNOTAVAIL` or `ENETUNREACH` (after that outcome is recorded).
 A check fails when an interface is missing, has been replaced (different index),
@@ -334,7 +336,7 @@ On the development machine (macOS or Linux), from a clean checkout of the
 commit to deploy:
 
 ```sh
-deploy/build-dist.sh 0.1.0-rc1     # any version string; no tag is created
+./deploy/build-dist.sh v0.1.0     # from the approved clean commit; no tag is created
 ```
 
 It needs only the Go toolchain (the module's minimum or later), `git`, `tar` and
@@ -538,42 +540,58 @@ VLANs down) before the PoC runs again, because its output rules only let the
 
 ## M5 target validation checklist
 
-- [ ] **Platform:** Raspberry Pi kernel, systemd, nftables and NetworkManager
-  versions.
-  - [ ] Every unit directive is supported.
-  - [ ] `systemd-analyze verify`/`security` pass.
-  - [ ] Only `CAP_NET_BIND_SERVICE` and `NoNewPrivs` are in effect.
-  - [ ] Sandbox paths are read-only.
-- [ ] **Installation:** `install`, `apply-config` and `status` on the target.
-  Ownership and modes are as documented, the private configuration validates,
-  and `guard.nft` has been reviewed.
-- [ ] **Migration:** the [runbook](migration-from-poc.md) completed within an
-  authorized window, with each stop condition checked and the return path
-  ready.
-- [ ] **LG ThinQ:** cold-cache discovery, control, power-off and wake-up from
-  the client VLAN.
-- [ ] **Framing:** representative SSDP framing and DIAL captured from the real
-  device (private captures stay out of Git); fixtures are derived without
-  private data.
-- [ ] **Runtime interface loss:** profile down, address change and replacement
-  make the relay exit 1, and restarts are refused until the interfaces are
-  ready again.
-- [ ] **Lifecycle:** stop, crash (SIGKILL) and restart keep the table; reboot
-  loads the guard before NetworkManager. No protected VLAN is ever up without
-  the table, including during boot and shutdown.
-- [ ] **Tailscale:** access from a genuinely remote network, subnet routing and
-  exit node unchanged.
-- [ ] **Regressions:**
-  - [ ] Docker networking and its firewall tables;
-  - [ ] Jellyfin and other host services;
-  - [ ] management SSH;
-  - [ ] DNS and the default route.
-- [ ] **Resources:** CPU and RSS at idle and under realistic discovery load;
-  kernel drop counters; journal volume.
-- [ ] **Rollback readiness:**
-  - [ ] previous distribution and backups present on the target;
-  - [ ] `rollback` rehearsed once;
-  - [ ] return path to the PoC documented with the real (private) values.
+The maintainer reports M5.2/M5.3 complete on RC2. See [testing](testing.md#m5-owner-confirmed-raspberry-pi-validation)
+for the exact evidence and its limits rather than treating every historical
+checklist item as independently proven.
+
+| Area | Target evidence / remaining boundary |
+|---|---|
+| LG | Discovery/control, standby wake, power-off, volume/pointer and same-VLAN operation confirmed; not all vendor/DIAL variants |
+| Lifecycle | Reboot guard-before-VLAN ordering and SIGKILL restart confirmed; no proof of every shutdown/interleaving |
+| Interface loss | Device VLAN removal exits 1 with persistent guard; manual recovery restored interfaces/ThinQ; no automatic host-network repair |
+| Privileges | Non-root identity, capability sets, NoNewPrivs, seccomp, socket count and file modes observed; no formal certification |
+| Regressions | Remote Tailscale, Jellyfin playback and Docker apps worked; not exhaustive routing-mode/service coverage |
+| Resources | Limited continuous-operation CPU/RSS and drop-counter observations; not worst-case load guarantees |
+| Rollback | Retain distribution/backups and the procedure above; a new target rollback rehearsal is not inferred from other tests |
+
+After device interface loss, keep the guard loaded, correct the underlying
+problem and use the existing units in an authorized recovery window:
+
+```sh
+systemctl restart cerbix-relay-interfaces.service
+systemctl reset-failed cerbix-relay.service
+systemctl start cerbix-relay.service
+deploy/cerbix-relay-deploy status
+```
+
+Restarting the interface unit deactivates/reactivates the protected profiles;
+verify management is separate before doing so. The daemon exits instead of
+rebinding or editing profiles. Do not remove the guard to recover connectivity.
+
+## Release distributions and upgrading from v0.1.0-rc.2
+
+For the first stable distribution, commit the final documentation and build from
+that approved clean commit with `CERBIX_ALLOW_DIRTY` unset. A tag is not required
+before building. Verify artifacts and BUILDINFO, associate the release tag with
+exactly the verified revision, then publish only with explicit maintainer
+approval. Published releases can subsequently be reproduced from their clean
+tagged checkout with the recorded toolchain.
+
+Before installing, check BUILDINFO (version, exact commit, platform and
+toolchain), the executable's VCS metadata (`go version -m`,
+`vcs.modified=false`), SHA256SUMS and the archive checksum. Checksums detect
+corruption; they are not signatures. The distribution ships the executable,
+public synthetic templates and a deployment-documentation subset; validation
+evidence, changelog, release notes and ADRs are in the
+[complete v0.1.0 source repository](https://github.com/dcerbino-golib/cerbix-relay/tree/v0.1.0).
+Use that repository when a documentation link targets a file absent from the
+archive. Never add private configuration or reports to a distribution.
+
+To upgrade an RC2 installation, use the existing [upgrade](#upgrade) and
+[rollback](#rollback) procedures, preserving the current private configuration,
+guard, profile settings and recorded install backup. v0.1.0 changes no port,
+policy or guard generation relative to RC2; if `install` reports a different
+guard identifier, stop and investigate before continuing.
 
 ## Verification status (M4.1)
 
@@ -671,5 +689,6 @@ documentation addresses). Distributions were built on macOS with Go 1.27.4 by
 - **Protection:** a monitor sampling every ~26 ms throughout recorded no
   moment with a protected VLAN up and no guard table.
 
-Not verified: the Raspberry Pi, a real reboot, udev-driven boot, the real PoC,
-the real Tailscale/Docker/media services, and LG interoperability (M5).
+Not verified by this historical M4.3 harness: real hardware, reboot, udev boot
+or the real PoC. Later maintainer-reported target evidence is listed separately in
+[testing](testing.md#m5-owner-confirmed-raspberry-pi-validation).
