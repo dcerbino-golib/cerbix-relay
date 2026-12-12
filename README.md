@@ -1,3 +1,5 @@
+![cerbix-relay banner showing a selective SSDP and Wake-on-LAN relay for segmented networks](docs/assets/cerbix-relay-banner.png)
+
 # cerbix-relay
 
 Selective SSDP and Wake-on-LAN relay between VLANs, written in Go.
